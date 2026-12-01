@@ -34,7 +34,7 @@ double App::world_width_for(double aspect)
     return kWorldH * aspect;
 }
 
-const char *App::item_label(TitleItem it, bool sound_on, DisplayMode display)
+const char *App::item_label(TitleItem it, bool sound_on, DisplayMode display, bool motion_fx)
 {
     switch (it) {
     case TitleItem::Play: return "PLAY";
@@ -47,6 +47,7 @@ const char *App::item_label(TitleItem it, bool sound_on, DisplayMode display)
         case DisplayMode::CrtBw: return "DISPLAY: CRT B&W TV";
         }
         return "DISPLAY: VECTOR";
+    case TitleItem::Effects: return motion_fx ? "SHAKE/FLICKER: ON" : "SHAKE/FLICKER: OFF";
     case TitleItem::Sound: return sound_on ? "SOUND: ON" : "SOUND: OFF";
     case TitleItem::Quit: return "QUIT";
     }
@@ -55,7 +56,7 @@ const char *App::item_label(TitleItem it, bool sound_on, DisplayMode display)
 
 App::App(std::string data_dir, double aspect, bool show_quit) : dir_(std::move(data_dir)), world_w_(world_width_for(aspect))
 {
-    items_ = {TitleItem::Play, TitleItem::Scores, TitleItem::Controls, TitleItem::Display, TitleItem::Sound};
+    items_ = {TitleItem::Play, TitleItem::Scores, TitleItem::Controls, TitleItem::Display, TitleItem::Effects, TitleItem::Sound};
     if (show_quit) items_.push_back(TitleItem::Quit);
     scores_ = HighScores::defaults();
     if (!dir_.empty()) {
@@ -74,6 +75,7 @@ void App::load_settings()
     while (f >> key >> value) {
         if (key == "sound") sound_ = (value != "0" && value != "off" && value != "false");
         else if (key == "display") display_ = parse_display(value);
+        else if (key == "fx") fx_ = (value != "0" && value != "off" && value != "false");
     }
 }
 
@@ -83,6 +85,7 @@ void App::save_settings() const
     std::ofstream f(dir_ + "/settings.txt", std::ios::trunc);
     f << "sound " << (sound_ ? 1 : 0) << "\n";
     f << "display " << display_id(display_) << "\n";
+    f << "fx " << (fx_ ? 1 : 0) << "\n";
 }
 
 void App::set_aspect(double aspect)
@@ -101,6 +104,18 @@ void App::toggle_sound()
 void App::set_display(DisplayMode mode)
 {
     display_ = mode;
+    save_settings();
+}
+
+void App::set_motion_fx(bool on)
+{
+    fx_ = on;
+    save_settings();
+}
+
+void App::toggle_motion_fx()
+{
+    fx_ = !fx_;
     save_settings();
 }
 
@@ -165,6 +180,7 @@ void App::tick(const Pad &pad)
             case TitleItem::Scores: last_rank_ = -1; go(Screen::Scores); break;
             case TitleItem::Controls: go(Screen::Controls); break;
             case TitleItem::Display: cycle_display(1); break;
+            case TitleItem::Effects: toggle_motion_fx(); break;
             case TitleItem::Sound: toggle_sound(); break;
             case TitleItem::Quit: quit_ = true; break;
             }
@@ -172,6 +188,8 @@ void App::tick(const Pad &pad)
             toggle_sound();
         } else if ((pad.left || pad.right) && items_[size_t(menu_)] == TitleItem::Display) {
             cycle_display(pad.right ? 1 : -1);
+        } else if ((pad.left || pad.right) && items_[size_t(menu_)] == TitleItem::Effects) {
+            toggle_motion_fx();
         } else if (idle_ > kTitleIdle) {
             last_rank_ = -1;
             go(Screen::Scores);

@@ -18,7 +18,8 @@ TEST(silence_when_idle)
 TEST(every_event_makes_a_bounded_sound_that_ends)
 {
     const Event all[] = {Event::PlayerShot, Event::EnemyShot, Event::HitSmall,   Event::HitLarge,   Event::ShipLost,
-                         Event::ExtraLife,  Event::WaveStart, Event::WaveClear, Event::ShieldBump, Event::CrateCaught};
+                         Event::ExtraLife,  Event::WaveStart, Event::WaveClear, Event::ShieldBump, Event::CrateCaught,
+                         Event::Graze,      Event::Combo,     Event::Bonus};
     for (Event e : all) {
         Synth s;
         s.trigger(e);

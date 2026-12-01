@@ -43,6 +43,7 @@ TEST(all_screens_draw_at_both_sizes)
     const int sizes[2][2] = {{1920, 1080}, {1280, 800}};
     for (auto &sz : sizes) {
         App app("", double(sz[0]) / sz[1]);
+        for (int i = 0; i < 40; ++i) app.tick(Pad{});  // past the fade-in
         const long title = paint(app, sz[0], sz[1]);
         CHECK(title > 2000);
         app.start_game();

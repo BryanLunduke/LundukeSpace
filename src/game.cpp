@@ -22,7 +22,6 @@ constexpr double kAutoFire = 0.26;       // gap while the button is held
 constexpr double kShieldRadius = 27.0;
 constexpr double kShieldDrain = 0.5;     // per second while held
 constexpr double kShieldRecharge = 0.09;
-constexpr double kIntroTime = 2.0;
 constexpr double kDyingTime = 1.6;
 constexpr double kRespawnInvuln = 2.5;
 constexpr double kSafeRadius = 170.0;
@@ -65,7 +64,7 @@ double kind_radius(Kind k, int size)
     case Kind::Dart: return 12;
     case Kind::Gyro: return 34;
     case Kind::Prism: return 30;
-    case Kind::Crate: return 16;
+    case Kind::Crate: return size >= 2 ? 19 : 16;
     }
     return 10;
 }
@@ -88,6 +87,28 @@ int kind_points(Kind k, int size)
 
 bool kind_counts_for_wave(Kind k) { return k != Kind::Crate; }
 
+double life_crate_chance(int wave)
+{
+    if (wave < 3) return 0.0;
+    return std::min(0.15, 0.06 + 0.01 * (wave - 3));
+}
+
+int accuracy_percent(long shots, long hits)
+{
+    if (shots <= 0) return 0;
+    return int(std::min(100L, (hits * 100 + shots / 2) / shots));
+}
+
+long accuracy_bonus(long shots, long hits)
+{
+    if (shots < 8) return 0;
+    const int pct = accuracy_percent(shots, hits);
+    if (pct >= 80) return 1000;
+    if (pct >= 65) return 500;
+    if (pct >= 50) return 250;
+    return 0;
+}
+
 int kind_color(Kind k)
 {
     switch (k) {
@@ -108,6 +129,7 @@ Game::Game(double world_w, double world_h, uint64_t seed)
     : w_(world_w), h_(world_h), rng_(seed)
 {
     place_ship_at_center();
+    seen_[size_t(Kind::Cube)] = true;
     start_wave(1);
 }
 
@@ -120,6 +142,9 @@ void Game::resize(double w, double h)
     for (auto &e : enemies_) fix(e.pos);
     for (auto &b : bullets_) fix(b.pos);
     for (auto &s : shards_) fix(s.pos);
+    for (auto &d : debris_) fix(d.pos);
+    for (auto &s : sparks_) fix(s.pos);
+    for (auto &pp : popups_) fix(pp.pos);
     w_ = w;
     h_ = h;
 }
@@ -136,7 +161,99 @@ void Game::start_wave(int wave)
     plan_ = wave_plan(wave_);
     phase_ = Phase::WaveIntro;
     phase_t_ = 0.0;
+    families_.clear();
+    new_kinds_.clear();
+    const struct { Kind k; int n; } roster[] = {{Kind::Cube, plan_.cubes},   {Kind::Frame, plan_.frames}, {Kind::Spiker, plan_.spikers},
+                                                {Kind::Hex, plan_.hexes},   {Kind::Gyro, plan_.gyros},   {Kind::Prism, plan_.prisms}};
+    for (const auto &r : roster) {
+        if (r.n > 0 && !seen_[size_t(r.k)]) {
+            seen_[size_t(r.k)] = true;
+            new_kinds_.push_back(r.k);
+        }
+    }
     events_.push_back(Event::WaveStart);
+}
+
+double Game::warp() const
+{
+    auto smooth = [](double x) {
+        x = clamp(x, 0.0, 1.0);
+        return x * x * (3.0 - 2.0 * x);
+    };
+    if (phase_ == Phase::Rest) return smooth((phase_t_ - kRestTime * 0.45) / (kRestTime * 0.55));
+    if (phase_ == Phase::WaveIntro && wave_ > 1) {
+        const double k = clamp(1.0 - phase_t_ / 1.1, 0.0, 1.0);
+        return k * k;
+    }
+    return 0.0;
+}
+
+void Game::add_shake(double trauma) { shake_ = clamp(shake_ + trauma, 0.0, 1.0); }
+
+void Game::spark(Vec2 at, int color, int count, double reach)
+{
+    if (sparks_.size() > 64) return;
+    Spark s;
+    s.pos = at;
+    s.color = color;
+    s.count = count;
+    s.reach = reach;
+    s.angle = rng_.range(0, 2 * kPi);
+    sparks_.push_back(s);
+}
+
+void Game::debris(Vec2 at, Vec2 vel, int color, int count, double len)
+{
+    for (int i = 0; i < count; ++i) {
+        Debris d;
+        d.pos = at + from_angle(rng_.range(0, 2 * kPi)) * rng_.range(0, len * 0.3);
+        d.vel = vel * 0.5 + from_angle(rng_.range(0, 2 * kPi)) * rng_.range(35, 130);
+        d.angle = rng_.range(0, 2 * kPi);
+        d.spin = rng_.range(-5, 5);
+        d.len = rng_.range(len * 0.55, len * 1.0);
+        d.max_life = rng_.range(1.0, 1.9);
+        d.color = color;
+        debris_.push_back(d);
+    }
+}
+
+void Game::popup(Vec2 at, PopupKind kind, long value, int chain)
+{
+    if (popups_.size() > 12) popups_.erase(popups_.begin());
+    // Popups born close together fan upwards so none of them sits on top of another.
+    int crowd = 0;
+    for (const auto &q : popups_) {
+        if (q.life < 0.7 && std::fabs(q.pos.x - at.x) < 150 && std::fabs(q.pos.y - at.y) < 60 * (crowd + 1)) ++crowd;
+    }
+    at.y -= 26.0 * std::min(crowd, 3);
+    Popup p;
+    p.pos = at;
+    p.kind = kind;
+    p.value = value;
+    p.chain = chain;
+    p.max_life = kind == PopupKind::Combo ? 1.3 : 0.95;
+    popups_.push_back(p);
+}
+
+void Game::spawn_crate()
+{
+    const bool life = lives_ < kMaxLives && rng_.unit() < life_crate_chance(wave_);
+    const bool from_left = rng_.unit() < 0.5;
+    const Vec2 pos{from_left ? -40.0 : w_ + 40.0, rng_.range(h_ * 0.15, h_ * 0.85)};
+    Enemy c = make_enemy(Kind::Crate, life ? 2 : 1, {0, 0}, {from_left ? 120.0 : -120.0, rng_.range(-20, 20)});
+    c.pos = pos;  // starts just off screen
+    c.grazed = true;
+    enemies_.push_back(c);
+    if (life && !seen_life_crate_) {
+        seen_life_crate_ = true;
+        seen_crate_ = true;
+        tip_ = 2;
+        tip_t_ = 0.0;
+    } else if (!life && !seen_crate_) {
+        seen_crate_ = true;
+        tip_ = 1;
+        tip_t_ = 0.0;
+    }
 }
 
 Enemy Game::make_enemy(Kind k, int size, Vec2 pos, Vec2 vel)
@@ -227,7 +344,21 @@ void Game::destroy_enemy(size_t index)
     if (dead.kind == Kind::Crate) {
         shield_ = 1.0;
         events_.push_back(Event::CrateCaught);
+        if (dead.size >= 2) {
+            if (lives_ < kMaxLives) {
+                ++lives_;
+                events_.push_back(Event::ExtraLife);
+            } else {
+                add_score(1000);
+            }
+            popup(dead.pos, PopupKind::Life, 0);
+        } else {
+            popup(dead.pos, PopupKind::Crate, kind_points(Kind::Crate, 1));
+        }
     }
+    add_shake(dead.kind == Kind::Crate ? 0.0 : (large ? 0.34 : 0.12));
+    debris(dead.pos, dead.vel, dead.kind == Kind::Crate && dead.size >= 2 ? kYellow : kind_color(dead.kind),
+           large ? 7 : (dead.radius >= 17 ? 5 : 3), dead.radius * 0.95);
     burst(dead.pos, dead.vel, kind_color(dead.kind), large ? 18 : 10, dead.radius * 1.6);
     if (large) rings_.push_back({dead.pos, 0.0, 0.45, dead.radius * 1.8, kind_color(dead.kind)});
     if (dead.kind == Kind::Frame || dead.kind == Kind::Hex || dead.kind == Kind::Prism) {
@@ -254,10 +385,45 @@ void Game::destroy_enemy(size_t index)
             kids.push_back(make_enemy(Kind::Dart, 1, dead.pos, from_angle(a) * (120 * plan_.speed)));
         }
     }
+    family_kill(dead);
+    if (kids.size() >= 2) {
+        Family f;
+        f.id = next_family_++;
+        f.size = int(kids.size());
+        families_.push_back(f);
+        for (auto &k : kids) {
+            k.family = f.id;
+            k.grazed = true;  // pieces of a split never pay a graze
+        }
+    }
     for (auto &k : kids) {
         // Keep children apart so they read as two pieces at once.
         k.pos = wrap_point(k.pos + k.vel * (dead.radius * 0.5 / std::max(1.0, length(k.vel))), w_, h_);
         enemies_.push_back(k);
+    }
+}
+
+// Split-family combo: kill every piece of one split within kComboWindow.
+void Game::family_kill(const Enemy &dead)
+{
+    if (dead.family == 0) return;
+    for (auto &f : families_) {
+        if (f.id != dead.family || f.done) continue;
+        if (f.kills == 0) f.first_t = play_time_;
+        if (play_time_ - f.first_t > kComboWindow) {
+            f.done = true;  // too slow
+            return;
+        }
+        if (++f.kills >= f.size) {
+            f.done = true;
+            chain_ = (play_time_ - chain_t_ <= kChainWindow) ? std::min(chain_ + 1, kMaxChain) : 1;
+            chain_t_ = play_time_;
+            const long bonus = kComboBase * chain_;
+            add_score(bonus);
+            popup(dead.pos, PopupKind::Combo, bonus, chain_);
+            events_.push_back(Event::Combo);
+        }
+        return;
     }
 }
 
@@ -271,6 +437,9 @@ void Game::lose_ship()
         burst(ship_.pos, ship_.vel, kOrange, 10, 24, 1.2);
         rings_.push_back({ship_.pos, 0.0, 0.9, 150.0, kGreen});
         rings_.push_back({ship_.pos, -0.15, 0.7, 90.0, kWhite});
+        debris(ship_.pos, ship_.vel, kGreen, 8, 30);
+        debris(ship_.pos, ship_.vel, kWhite, 4, 22);
+        add_shake(0.9);
     }
     shield_on_ = false;
     lives_ = std::max(0, lives_ - 1);
@@ -305,6 +474,7 @@ void Game::fire()
     b.life = kBulletLife;
     bullets_.push_back(b);
     ++shots_;
+    if (phase_ == Phase::Playing) ++wave_shots_;
     events_.push_back(Event::PlayerShot);
 }
 
@@ -427,6 +597,8 @@ void Game::update_bullets()
                 const Enemy &e = enemies_[i];
                 if (!e.alive) continue;
                 if (swept_hit(from, step, e.pos, e.radius, w_, h_)) {
+                    spark(b.pos, e.kind == Kind::Crate ? kYellow : kWhite);
+                    ++wave_hits_;
                     destroy_enemy(i);
                     b.life = 0;
                     break;
@@ -438,13 +610,43 @@ void Game::update_bullets()
                 b.life = 0;
                 if (shield_on_) {
                     events_.push_back(Event::ShieldBump);
+                    spark(b.pos, kCyan, 6, 14);
+                    add_shake(0.1);
                 } else if (invuln_ <= 0) {
                     lose_ship();
+                }
+            } else if (phase_ == Phase::Playing && !shield_on_ && invuln_ <= 0 && !b.grazed) {
+                const double d = torus_distance(b.pos, ship_.pos, w_, h_);
+                if (d < kShipRadius * 0.8 + kGrazeBand) {
+                    b.grazed = true;
+                    graze_total_ += kGrazePoints;
+                    add_score(kGrazePoints);
+                    popup(ship_.pos + Vec2{0, -28}, PopupKind::Graze, kGrazePoints);
+                    events_.push_back(Event::Graze);
                 }
             }
         }
     }
     bullets_.erase(std::remove_if(bullets_.begin(), bullets_.end(), [](const Bullet &b) { return b.life <= 0; }), bullets_.end());
+}
+
+// A close pass at an enemy, without touching it, pays a small bonus once.
+void Game::graze()
+{
+    if (phase_ != Phase::Playing || !ship_.alive || shield_on_ || invuln_ > 0) return;
+    for (auto &e : enemies_) {
+        if (!e.alive || e.grazed) continue;
+        if (e.kind == Kind::Crate || e.kind == Kind::Shard || e.kind == Kind::Dart) continue;  // pickups and hunters
+        const double touch = kShipRadius * 0.85 + e.radius * 0.85;
+        const double d = torus_distance(ship_.pos, e.pos, w_, h_);
+        if (d > touch && d < touch + kGrazeBand) {
+            e.grazed = true;
+            graze_total_ += kGrazePoints;
+            add_score(kGrazePoints);
+            popup(ship_.pos + Vec2{0, -28}, PopupKind::Graze, kGrazePoints);
+            events_.push_back(Event::Graze);
+        }
+    }
 }
 
 void Game::collide()
@@ -469,12 +671,34 @@ void Game::collide()
             e.pos = wrap_point(ship_.pos + n * (r + e.radius * 0.85 + 1.0), w_, h_);
             shield_ = std::max(0.0, shield_ - 0.08);
             events_.push_back(Event::ShieldBump);
+            spark(ship_.pos + n * r, kCyan, 6, 14);
+            add_shake(0.15);
         } else if (invuln_ <= 0) {
             destroy_enemy(i);
             lose_ship();
             return;
         }
     }
+}
+
+void Game::clear_wave()
+{
+    tally_ = ClearTally{};
+    tally_.wave = wave_;
+    tally_.shots = wave_shots_;
+    tally_.hits = wave_hits_;
+    tally_.percent = accuracy_percent(wave_shots_, wave_hits_);
+    tally_.wave_bonus = 100L * wave_;
+    tally_.accuracy_bonus = accuracy_bonus(wave_shots_, wave_hits_);
+    events_.push_back(Event::WaveClear);
+    if (tally_.accuracy_bonus > 0) events_.push_back(Event::Bonus);
+    add_score(tally_.wave_bonus + tally_.accuracy_bonus);
+    wave_shots_ = wave_hits_ = 0;
+    enemies_.clear();  // any Crate still crossing leaves with the wave
+    bullets_.erase(std::remove_if(bullets_.begin(), bullets_.end(), [](const Bullet &b) { return b.hostile; }), bullets_.end());
+    families_.clear();
+    phase_ = Phase::Rest;
+    phase_t_ = 0.0;
 }
 
 void Game::step(const Input &in)
@@ -488,6 +712,30 @@ void Game::step(const Input &in)
     update_enemies();
     update_bullets();
     collide();
+    graze();
+
+    shake_ = std::max(0.0, shake_ - kShakeDecay * kStep);
+    if (tip_ != 0) {
+        tip_t_ += kStep;
+        if (tip_t_ > kCrateTip) tip_ = 0;
+    }
+    for (auto &d : debris_) {
+        d.pos = wrap_point(d.pos + d.vel * kStep, w_, h_);
+        d.vel = d.vel * std::exp(-0.8 * kStep);
+        d.angle += d.spin * kStep;
+        d.life += kStep;
+    }
+    debris_.erase(std::remove_if(debris_.begin(), debris_.end(), [](const Debris &d) { return d.life >= d.max_life; }), debris_.end());
+    for (auto &s : sparks_) s.life += kStep;
+    sparks_.erase(std::remove_if(sparks_.begin(), sparks_.end(), [](const Spark &s) { return s.life >= s.max_life; }), sparks_.end());
+    for (auto &pp : popups_) {
+        pp.life += kStep;
+        pp.pos.y -= 26.0 * kStep;
+    }
+    popups_.erase(std::remove_if(popups_.begin(), popups_.end(), [](const Popup &pp) { return pp.life >= pp.max_life; }), popups_.end());
+    families_.erase(std::remove_if(families_.begin(), families_.end(),
+                                   [&](const Family &f) { return f.done || (f.kills > 0 && play_time_ - f.first_t > kComboWindow); }),
+                    families_.end());
 
     for (auto &s : shards_) {
         s.pos = wrap_point(s.pos + s.vel * kStep, w_, h_);
@@ -510,20 +758,11 @@ void Game::step(const Input &in)
         break;
     case Phase::Playing:
         if (enemies_left() == 0) {
-            events_.push_back(Event::WaveClear);
-            add_score(100L * wave_);
-            enemies_.clear();  // any Crate still crossing leaves with the wave
-            start_wave(wave_ + 1);
+            clear_wave();
         } else if (plan_.crate_chance > 0) {
             bool crate = false;
             for (const auto &e : enemies_) crate = crate || e.kind == Kind::Crate;
-            if (!crate && rng_.unit() < plan_.crate_chance * kStep) {
-                const bool from_left = rng_.unit() < 0.5;
-                Vec2 pos{from_left ? -40.0 : w_ + 40.0, rng_.range(h_ * 0.15, h_ * 0.85)};
-                Enemy c = make_enemy(Kind::Crate, 1, {0, 0}, {from_left ? 120.0 : -120.0, rng_.range(-20, 20)});
-                c.pos = pos;  // starts just off screen
-                enemies_.push_back(c);
-            }
+            if (!crate && rng_.unit() < plan_.crate_chance * kStep) spawn_crate();
         }
         break;
     case Phase::Dying:
@@ -536,9 +775,13 @@ void Game::step(const Input &in)
         if (center_clear() || phase_t_ > 4.0) {
             place_ship_at_center();
             invuln_ = kRespawnInvuln;
-            phase_ = enemies_left() > 0 ? Phase::Playing : Phase::WaveIntro;
+            phase_ = Phase::Playing;
             phase_t_ = 0.0;
+            if (enemies_left() == 0) clear_wave();
         }
+        break;
+    case Phase::Rest:
+        if (phase_t_ >= kRestTime) start_wave(wave_ + 1);
         break;
     case Phase::GameOver:
         break;

@@ -29,7 +29,7 @@ struct Pad {
     Input game;
 };
 
-enum class TitleItem { Play, Scores, Controls, Display, Sound, Quit };
+enum class TitleItem { Play, Scores, Controls, Display, Effects, Sound, Quit };
 
 class App {
 public:
@@ -42,6 +42,8 @@ public:
     void toggle_sound();
     void set_display(DisplayMode mode);
     void cycle_display(int dir = 1);
+    void set_motion_fx(bool on);
+    void toggle_motion_fx();
 
     Screen screen() const { return screen_; }
     double screen_time() const { return screen_t_; }
@@ -55,6 +57,8 @@ public:
     int pause_index() const { return pause_menu_; }
     bool sound_on() const { return sound_; }
     DisplayMode display() const { return display_; }
+    // Screen shake, flicker and beam jitter (off for accessibility).
+    bool motion_fx() const { return fx_; }
     bool quit_requested() const { return quit_; }
     const std::string &initials() const { return initials_; }
     int entry_pos() const { return entry_pos_; }
@@ -66,7 +70,7 @@ public:
 
     void start_game();
     static double world_width_for(double aspect);
-    static const char *item_label(TitleItem it, bool sound_on, DisplayMode display);
+    static const char *item_label(TitleItem it, bool sound_on, DisplayMode display, bool motion_fx = true);
 
 private:
     void go(Screen s);
@@ -88,6 +92,7 @@ private:
     int pause_menu_ = 0;
     bool sound_ = false;
     DisplayMode display_ = DisplayMode::Vector;
+    bool fx_ = true;
     bool quit_ = false;
     std::string initials_ = "AAA";
     int entry_pos_ = 0;

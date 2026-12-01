@@ -43,6 +43,15 @@ void Synth::trigger(Event e)
     case Event::WaveClear: add(v(Wave::Triangle, 440, 880, 0.25, 0.2)); break;
     case Event::ShieldBump: add(v(Wave::Triangle, 160, 120, 0.08, 0.2)); break;
     case Event::CrateCaught: add(v(Wave::Square, 520, 1040, 0.2, 0.12)); break;
+    case Event::Graze: add(v(Wave::Triangle, 900, 1300, 0.05, 0.10)); break;
+    case Event::Combo:
+        add(v(Wave::Square, 660, 990, 0.08, 0.12));
+        add(v(Wave::Square, 990, 1320, 0.1, 0.12, 0.08));
+        break;
+    case Event::Bonus:
+        add(v(Wave::Triangle, 660, 1320, 0.18, 0.16));
+        add(v(Wave::Triangle, 880, 1760, 0.2, 0.14, 0.12));
+        break;
     }
 }
 

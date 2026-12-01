@@ -64,9 +64,12 @@ TEST(clearing_a_wave_starts_the_next)
     }
     const long before = g.score();
     g.step(Input{});
+    CHECK(g.wave() == 1);
+    CHECK(g.phase() == Phase::Rest);  // a quiet beat first, then the next wave
+    CHECK(g.score() == before + 100);  // wave bonus 100 x wave (no shots fired, no accuracy bonus)
+    for (int i = 0; i < int(kRestTime * 60) + 3; ++i) g.step(Input{});
     CHECK(g.wave() == 2);
     CHECK(g.phase() == Phase::WaveIntro);
-    CHECK(g.score() == before + 100);  // wave bonus 100 x wave
     for (int i = 0; i < 121; ++i) g.step(Input{});
     CHECK(g.enemies_left() == wave_plan(2).total());
 }

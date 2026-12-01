@@ -632,8 +632,19 @@ void mark_live_tiles(const std::uint8_t *src, int stride, int w, int h)
         const std::uint32_t *row = reinterpret_cast<const std::uint32_t *>(src + y * stride);
         const int ty = y / kTileSize;
         std::uint8_t *occ_row = occ.data() + size_t(ty) * size_t(tw);
-        for (int x = 0; x < w; ++x) {
-            if (row[x] & 0x00FFFFFFu) occ_row[x / kTileSize] = 1;
+        // A tile is occupied when any pixel has a colour channel above 3 (about 1%): the
+        // faint tails of the afterglow and glow falloff would otherwise light up the
+        // whole screen for nothing visible. 16 pixels (64 bytes) at a time.
+        const int full = w / kTileSize;
+        for (int tx = 0; tx < full; ++tx) {
+            std::uint64_t v[8];
+            std::memcpy(v, row + tx * kTileSize, 64);
+            std::uint64_t any = 0;
+            for (int j = 0; j < 8; ++j) any |= v[j];
+            if (any & 0x00FCFCFC00FCFCFCull) occ_row[tx] = 1;
+        }
+        for (int x = full * kTileSize; x < w; ++x) {
+            if (row[x] & 0x00FCFCFCu) occ_row[x / kTileSize] = 1;
         }
     }
     auto &live = g_cache.live;
@@ -760,7 +771,7 @@ DisplayMode cycle_display_mode(DisplayMode mode, int dir)
     return DisplayMode(i);
 }
 
-void crt_apply(std::uint8_t *data, int stride, int width, int height, DisplayMode mode, int frame)
+void crt_apply(std::uint8_t *data, int stride, int width, int height, DisplayMode mode, int frame, bool flicker)
 {
     if (!data || width < 2 || height < 2 || stride < width * 4) return;
     if (mode == DisplayMode::Vector) return;
@@ -772,10 +783,10 @@ void crt_apply(std::uint8_t *data, int stride, int width, int height, DisplayMod
     const int wrapped = frame - 4096 * (frame / 4096);
     if (mode == DisplayMode::CrtColor) {
         fill_empty_color(data, stride, width, height);
-        const float flick = 1.0f + (lv_hash(float(wrapped) * 0.37f) - 0.5f) * 0.045f;
+        const float flick = flicker ? 1.0f + (lv_hash(float(wrapped) * 0.37f) - 0.5f) * 0.045f : 1.0f;
         parallel_rows(height, [&](int y0, int y1) { filter_color_rows(data, stride, y0, y1, flick); });
     } else {
-        const float flick = 1.0f + (lv_hash(float(wrapped) * 0.37f) - 0.5f) * 0.10f;
+        const float flick = flicker ? 1.0f + (lv_hash(float(wrapped) * 0.37f) - 0.5f) * 0.10f : 1.0f;
         parallel_rows(height, [&](int y0, int y1) {
             fill_empty_bw_rows(data, stride, y0, y1, width, wrapped, flick);
             filter_bw_rows(data, stride, y0, y1, wrapped, flick);

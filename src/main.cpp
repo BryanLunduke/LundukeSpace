@@ -14,6 +14,7 @@
 #include <SDL3/SDL_main.h>
 #include <cairo.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -117,6 +118,7 @@ struct Controls {
             if (!e.key.repeat && k == SDLK_F11) fullscreen_toggle = true;
             if (!e.key.repeat && k == SDLK_M && app.screen() != Screen::Entry) app.toggle_sound();
             if (!e.key.repeat && k == SDLK_C && app.screen() != Screen::Entry) app.cycle_display();
+            if (!e.key.repeat && k == SDLK_F && app.screen() != Screen::Entry) app.toggle_motion_fx();
             if (app.screen() == Screen::Entry && ((k >= SDLK_A && k <= SDLK_Z) || (k >= SDLK_0 && k <= SDLK_9))) {
                 // In initials entry the letter keys type; W/A/S/D do not move.
                 edges.typed = char(k >= SDLK_A && k <= SDLK_Z ? 'A' + (k - SDLK_A) : '0' + (k - SDLK_0));
@@ -376,6 +378,8 @@ int main(int argc, char **argv)
 
     SDL_Texture *tex = nullptr;
     cairo_surface_t *surf = nullptr;
+    Afterglow afterglow;
+    Uint64 last_paint_ns = 0;
     int tw = 0, th = 0;
     double clock = 0.0;
     auto frame = [&]() {
@@ -390,11 +394,17 @@ int main(int argc, char **argv)
             tw = pw;
             th = ph;
             app.set_aspect(double(pw) / ph);
+            afterglow.reset();
         }
         cairo_t *cr = cairo_create(surf);
         DrawOptions opt;
         opt.time = clock;
         opt.frame = int(clock / kStep + 0.5);
+        // Real time since the last paint, so the afterglow fades at the same speed on any refresh rate.
+        const Uint64 now_ns = SDL_GetTicksNS();
+        opt.dt = last_paint_ns ? std::clamp((now_ns - last_paint_ns) / 1e9, 1.0 / 240.0, 0.1) : kStep;
+        last_paint_ns = now_ns;
+        opt.afterglow = &afterglow;
         draw_app(cr, pw, ph, app, opt);
         cairo_destroy(cr);
         cairo_surface_flush(surf);

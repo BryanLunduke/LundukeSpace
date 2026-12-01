@@ -170,6 +170,7 @@ TEST(crt_on_drawn_title_still_has_lit_pixels)
 {
     App app("", 16.0 / 9.0);
     app.set_display(DisplayMode::CrtColor);
+    for (int i = 0; i < 40; ++i) app.tick(Pad{});  // past the fade-in
     cairo_surface_t *s = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 640, 360);
     cairo_t *cr = cairo_create(s);
     DrawOptions o;

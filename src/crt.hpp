@@ -24,6 +24,7 @@ DisplayMode cycle_display_mode(DisplayMode mode, int dir = 1);
 // Apply the filter in place to a CAIRO_FORMAT_ARGB32 buffer (native-endian
 // 0xAARRGGBB). Vector is a no-op. `frame` drives the per-frame flicker and
 // the B&W grain, matching Lunduke Video's FRAME uniform (wrapped at 4096).
-void crt_apply(std::uint8_t *data, int stride, int width, int height, DisplayMode mode, int frame);
+// `flicker` false holds the brightness steady (the accessibility setting).
+void crt_apply(std::uint8_t *data, int stride, int width, int height, DisplayMode mode, int frame, bool flicker = true);
 
 }  // namespace space
