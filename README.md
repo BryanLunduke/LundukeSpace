@@ -53,7 +53,10 @@ vector by default. Optional CRT Color TV and CRT B&W TV filters are a
 full-screen post-process (the same approach and parameters as Lunduke
 Video's CRT shaders), applied to the already-drawn vector frame. No image
 assets are added, so the 100% vector rule still holds. The choice is saved
-with the other settings.
+with the other settings. The filter is tiled and multithreaded (a small worker
+pool, no per-frame allocation) and costs about 2 ms at 1920x1080 on 8 cores;
+`tests/crt_reference.cpp` keeps the original filter so a test can check the
+fast one still matches it to within 3 levels.
 
 Look: phosphor afterglow trails, screen shake and line debris on explosions,
 impact sparks, a crackling shield when it runs low, a hyperspace starfield

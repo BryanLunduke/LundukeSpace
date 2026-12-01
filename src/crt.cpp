@@ -7,23 +7,41 @@
 // Parameters (barrel curvature, scanlines, RGB triad mask, bloom, vignette,
 // rounded bezel, flicker, B&W grey weights, warm phosphor tint, grain) are
 // mirrored here. The game has no GPU shader path, so the same math runs as
-// a CPU post-process over the cairo ARGB32 surface: first a barrel warp,
-// then the blur / bloom / mask on the regular grid — equivalent to the
-// shader's per-tap barrel lookups (lv_at). No image files are used.
+// a CPU post-process over the cairo ARGB32 surface. No image files are used.
 //
-// The inner loops are written for a 60 fps software path at 1080p and
-// 1280x800: a 16.16 warp map, axis-aligned taps (no 4-sample bilinear on
-// integer or single-axis offsets), a bounds-check-free interior, and a
-// few worker threads over row bands.
+// Speed (60 fps at 1080p on the software path). The look is the same as the
+// earlier straight-line version (kept in tests/crt_reference.cpp and compared
+// pixel by pixel in tests/crt.cpp); only the way it is computed changed:
+//
+//  * Everything that depends only on the picture size is built once: the barrel
+//    warp map, scanline / triad / vignette / bezel terms (folded into one scale
+//    and one offset per pixel), the empty-screen templates and, per 8x8 output
+//    tile, the source area it samples.
+//  * Per frame, 8x8 tiles that cannot see any lit source pixel are skipped:
+//    they get the precomputed empty screen (colour) or just grain (B&W).
+//  * Lit tiles are warped and filtered together, one row at a time, through a
+//    small ring of float planes. The bloom / soften taps are symmetric, so they
+//    are plain sums of neighbours; loops are written for the compiler's vectoriser
+//    (no per-pixel sqrt, divide or hash beyond the grain).
+//  * Work is split into row bands run on a persistent pool of worker threads
+//    (no thread start-up per frame), and nothing is allocated per frame.
 
 #include "crt.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <condition_variable>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <functional>
+#include <mutex>
 #include <thread>
 #include <vector>
+
+#if defined(__SSE2__)
+#include <emmintrin.h>
+#endif
 
 namespace space {
 
@@ -34,8 +52,12 @@ constexpr float kPixelScale = 1.0f;
 constexpr float kScanColor = 0.58f;
 constexpr float kScanBw = 0.72f;
 
-float fractf(float x) { return x - std::floor(x); }
+constexpr int kT = 8;          // tile size in pixels (>= the widest tap, 7)
+constexpr int kPad = 8;        // zero columns on each side of a ring plane
+constexpr int kSlots = 16;     // ring rows (power of two, >= 2 * reach + 1)
+constexpr int kBand = 48;      // output rows per task
 
+float fractf(float x) { return x - std::floor(x); }
 float clampf(float x, float lo, float hi) { return std::min(hi, std::max(lo, x)); }
 
 float smoothstepf(float e0, float e1, float x)
@@ -45,17 +67,6 @@ float smoothstepf(float e0, float e1, float x)
 }
 
 float lv_hash(float n) { return fractf(std::sin(n) * 43758.5453123f); }
-
-// Integer stand-in for Lunduke Video's lv_hash2 grain. Same 0.05 amplitude,
-// a new pattern each frame, without std::sin at every pixel (too heavy at 1080p).
-float fast_grain(int x, int y, int frame)
-{
-    std::uint32_t n = std::uint32_t(x) * 1597334677u ^ std::uint32_t(y) * 3812015801u ^ std::uint32_t(frame) * 747796405u;
-    n ^= n >> 16;
-    n *= 0x7feb352du;
-    n ^= n >> 15;
-    return float(n & 0x00ffffffu) * (1.0f / 16777216.0f);
-}
 
 void barrel(float u, float v, float *ou, float *ov)
 {
@@ -88,55 +99,155 @@ std::uint32_t pack_rgb(float r, float g, float b)
     return 0xFF000000u | (byte(r) << 16) | (byte(g) << 8) | byte(b);
 }
 
-void apply_scan(float *r, float *g, float *b, float mask, float k_scan)
-{
-    const float t = std::max(std::max(*r, *g), *b);
-    const float hi = ((1.0f + 0.30f) - (0.2f * t)) * t;
-    const float lo = ((1.0f - 0.30f) + (0.1f * t)) * t;
-    const float scan = lo + (hi - lo) * mask;
-    if (t > 1e-5f) {
-        const float m = 1.0f + (scan / t - 1.0f) * k_scan;
-        *r *= m;
-        *g *= m;
-        *b *= m;
+// --- Persistent worker pool -------------------------------------------------
+
+class Pool {
+public:
+    Pool()
+    {
+        unsigned n = std::thread::hardware_concurrency();
+        if (n == 0) n = 2;
+        if (n > 8) n = 8;
+        workers_ = int(n) - 1;
+        for (int i = 0; i < workers_; ++i) threads_.emplace_back([this, i]() { loop(i + 1); });
     }
+    ~Pool()
+    {
+        {
+            std::lock_guard<std::mutex> lk(m_);
+            stop_ = true;
+        }
+        cv_.notify_all();
+        for (auto &t : threads_) t.join();
+    }
+    int size() const { return workers_ + 1; }
+
+    // Run fn(task, worker) for task in [0, tasks); worker is 0 for the calling thread.
+    void run(int tasks, const std::function<void(int, int)> &fn)
+    {
+        if (tasks <= 0) return;
+        if (workers_ == 0 || tasks == 1) {
+            for (int t = 0; t < tasks; ++t) fn(t, 0);
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> lk(m_);
+            job_ = &fn;
+            tasks_ = tasks;
+            next_.store(0);
+            busy_ = workers_;
+            ++generation_;
+        }
+        cv_.notify_all();
+        drain(0);
+        std::unique_lock<std::mutex> lk(m_);
+        done_.wait(lk, [&] { return busy_ == 0; });
+        job_ = nullptr;
+    }
+
+private:
+    void drain(int worker)
+    {
+        for (;;) {
+            const int t = next_.fetch_add(1);
+            if (t >= tasks_) break;
+            (*job_)(t, worker);
+        }
+    }
+    void loop(int worker)
+    {
+        unsigned seen = 0;
+        for (;;) {
+            {
+                std::unique_lock<std::mutex> lk(m_);
+                cv_.wait(lk, [&] { return stop_ || generation_ != seen; });
+                if (stop_) return;
+                seen = generation_;
+            }
+            drain(worker);
+            {
+                std::lock_guard<std::mutex> lk(m_);
+                if (--busy_ == 0) done_.notify_one();
+            }
+        }
+    }
+
+    int workers_ = 0;
+    std::vector<std::thread> threads_;
+    std::mutex m_;
+    std::condition_variable cv_, done_;
+    const std::function<void(int, int)> *job_ = nullptr;
+    int tasks_ = 0;
+    std::atomic<int> next_{0};
+    int busy_ = 0;
+    unsigned generation_ = 0;
+    bool stop_ = false;
+};
+
+Pool &pool()
+{
+    static Pool p;
+    return p;
 }
 
-// --- Size-dependent tables (warp map, scanlines, mask, bezel) ---
+// --- Size-dependent tables ----------------------------------------------------
+
+struct Scratch {
+    std::vector<float> planes;           // kSlots * channels * stride
+    std::vector<float> zero;             // an all-zero row
+    std::vector<std::uint8_t> dirty;     // kSlots * tiles_x: tiles written in a slot
+    std::vector<std::uint32_t> row_out;  // one finished row
+};
 
 struct CrtCache {
     int w = 0, h = 0;
-    std::vector<std::int32_t> mx, my;  // 16.16 source coords; INT32_MIN = outside the tube
-    std::vector<float> scan;
-    std::vector<float> triad_r, triad_g, triad_b;
-    std::vector<float> row_dim;
-    std::vector<float> bezel_color, bezel_bw;
-    std::vector<std::uint32_t> warped;
-    std::vector<std::uint32_t> empty_color;  // black frame after color CRT (no flicker term)
-    std::vector<float> bw_scale;             // grain * flick is multiplied by this (vm * cov)
-    std::vector<float> bw_base;              // lift * cov on a black B&W frame
-    std::vector<std::uint8_t> live;          // per 16x16 output tile, rebuilt each frame
     int tiles_x = 0, tiles_y = 0;
+    int stride = 0;  // ring plane stride in floats
+    // Warp map, 16.16 source coords; INT32_MIN = outside the tube.
+    std::vector<std::int32_t> mx, my;
+    std::vector<float> scan;      // per row
+    std::vector<float> row_dim;   // per row
+    std::vector<float> triad_r, triad_g, triad_b;  // per column
+    std::vector<std::uint32_t> xhash;               // x * grain constant
+    // Colour: out = v * a + b  (vignette * bezel, lift * bezel). Built on first use.
+    std::vector<float> col_a, col_b;
+    std::vector<std::uint32_t> empty_color;
+    // B&W: same idea (the grain term is multiplied by bw_scale too).
+    std::vector<float> bw_scale, bw_base;
+    // Per output tile: source tile box [x0,y0,x1,y1], x0 < 0 when the tile sees nothing.
+    std::vector<std::int16_t> box;
+    // Per frame.
+    std::vector<std::int32_t> occ;   // (tiles_y + 1) * (tiles_x + 1) summed-area table
+    std::vector<std::uint8_t> raw;   // tiles whose warped pixels may be lit
+    std::vector<std::uint8_t> live;  // raw dilated by one tile: tiles that need filtering
+    std::vector<std::uint32_t> out;  // filtered live tiles
+    std::vector<Scratch> scratch;    // per worker
 };
 
 CrtCache g_cache;
 
-void rebuild_cache(int w, int h)
+void build_base(int w, int h)
 {
     CrtCache &c = g_cache;
     c.w = w;
     c.h = h;
+    c.tiles_x = (w + kT - 1) / kT;
+    c.tiles_y = (h + kT - 1) / kT;
+    c.stride = ((w + 2 * kPad + 8) + 3) & ~3;
     const size_t n = size_t(w) * size_t(h);
     c.mx.resize(n);
     c.my.resize(n);
-    c.bezel_color.resize(n);
-    c.bezel_bw.resize(n);
-    c.warped.resize(n);
     c.scan.resize(size_t(h));
     c.row_dim.resize(size_t(h));
     c.triad_r.resize(size_t(w));
     c.triad_g.resize(size_t(w));
     c.triad_b.resize(size_t(w));
+    c.xhash.resize(size_t(w) + 8);
+    c.col_a.clear();
+    c.col_b.clear();
+    c.empty_color.clear();
+    c.bw_scale.clear();
+    c.bw_base.clear();
 
     const float fw = float(w), fh = float(h);
     const float s = kPixelScale;
@@ -161,6 +272,7 @@ void rebuild_cache(int w, int h)
         c.triad_g[size_t(x)] = tg;
         c.triad_b[size_t(x)] = tb;
     }
+    for (size_t x = 0; x < c.xhash.size(); ++x) c.xhash[x] = std::uint32_t(x) * 1597334677u;
     for (int y = 0; y < h; ++y) {
         const float v = (float(y) + 0.5f) / fh;
         for (int x = 0; x < w; ++x) {
@@ -177,488 +289,19 @@ void rebuild_cache(int w, int h)
                 c.mx[i] = std::int32_t(std::lrintf(sx * 65536.0f));
                 c.my[i] = std::int32_t(std::lrintf(sy * 65536.0f));
             }
-            c.bezel_color[i] = bezel(u, v, fw, fh, 0.048f);
-            c.bezel_bw[i] = bezel(u, v, fw, fh, 0.055f);
         }
     }
-    c.empty_color.resize(n);
-    c.bw_scale.resize(n);
-    c.bw_base.resize(n);
-    for (int y = 0; y < h; ++y) {
-        for (int x = 0; x < w; ++x) {
-            const size_t i = size_t(y) * size_t(w) + size_t(x);
-            const float u = (float(x) + 0.5f) / fw;
-            const float v = (float(y) + 0.5f) / fh;
-            {
-                const float dx = (u - 0.5f) * 1.06f;
-                const float dy = (v - 0.5f) * 1.15f;
-                const float dist = std::sqrt(dx * dx + dy * dy);
-                const float lift = 0.025f * (1.0f - dist) * (1.0f - dist);
-                const float cov = c.bezel_color[i];
-                const float e = clampf(lift * cov, 0.0f, 1.0f) * 255.0f;
-                c.empty_color[i] = pack_rgb(e, e, e);
-            }
-            {
-                const float dx = (u - 0.5f) * 1.08f;
-                const float dy = (v - 0.5f) * 1.18f;
-                const float dist = std::sqrt(dx * dx + dy * dy);
-                const float vig = 1.0f - smoothstepf(0.28f, 1.02f, dist);
-                const float vm = 0.58f + 0.42f * vig;
-                const float lift = 0.04f * (1.0f - dist) * (1.0f - dist);
-                const float cov = c.bezel_bw[i];
-                c.bw_scale[i] = vm * cov;
-                c.bw_base[i] = lift * cov;
-            }
-        }
-    }
-    constexpr int kTile = 16;
-    c.tiles_x = (w + kTile - 1) / kTile;
-    c.tiles_y = (h + kTile - 1) / kTile;
-    c.live.assign(size_t(c.tiles_x) * size_t(c.tiles_y), 0);
-}
-
-void ensure_cache(int w, int h)
-{
-    if (g_cache.w != w || g_cache.h != h) rebuild_cache(w, h);
-}
-
-template <typename Fn>
-void parallel_rows(int h, Fn &&fn)
-{
-    unsigned n = std::thread::hardware_concurrency();
-    if (n == 0) n = 2;
-    if (n > 8) n = 8;
-    if (h < 64) n = 1;
-    if (n <= 1) {
-        fn(0, h);
-        return;
-    }
-    const int band = (h + int(n) - 1) / int(n);
-    std::vector<std::thread> threads;
-    threads.reserve(n - 1);
-    for (unsigned i = 1; i < n; ++i) {
-        const int y0 = int(i) * band;
-        const int y1 = std::min(h, y0 + band);
-        if (y0 >= y1) break;
-        threads.emplace_back([&, y0, y1]() { fn(y0, y1); });
-    }
-    fn(0, std::min(h, band));
-    for (auto &t : threads) t.join();
-}
-
-// 16.16 bilinear into 0-255 units. Out-of-bounds texels are black.
-inline void bilinear_pack(std::uint32_t p00, std::uint32_t p10, std::uint32_t p01, std::uint32_t p11, unsigned fx,
-                          unsigned fy, float *r, float *g, float *b)
-{
-    const unsigned ifx = 65536u - fx, ify = 65536u - fy;
-    auto ch = [](std::uint32_t p, int shift) -> unsigned { return (p >> shift) & 255u; };
-    auto lerp = [&](int shift) -> float {
-        const unsigned a = ch(p00, shift) * ifx + ch(p10, shift) * fx;
-        const unsigned c = ch(p01, shift) * ifx + ch(p11, shift) * fx;
-        return float((std::uint64_t(a) * ify + std::uint64_t(c) * fy) >> 32);
-    };
-    *r = lerp(16);
-    *g = lerp(8);
-    *b = lerp(0);
-}
-
-void bilinear_fixed(const std::uint32_t *src, int w, int h, int stride_px, std::int32_t sx, std::int32_t sy, float *r,
-                    float *g, float *b)
-{
-    const int x0 = sx >> 16;
-    const int y0 = sy >> 16;
-    const unsigned fx = unsigned(sx) & 0xffffu;
-    const unsigned fy = unsigned(sy) & 0xffffu;
-    if (unsigned(x0) < unsigned(w - 1) && unsigned(y0) < unsigned(h - 1)) {
-        const std::uint32_t *row0 = src + y0 * stride_px + x0;
-        const std::uint32_t *row1 = src + (y0 + 1) * stride_px + x0;
-        bilinear_pack(row0[0], row0[1], row1[0], row1[1], fx, fy, r, g, b);
-        return;
-    }
-    auto pix = [&](int x, int y) -> std::uint32_t {
-        if (unsigned(x) >= unsigned(w) || unsigned(y) >= unsigned(h)) return 0;
-        return src[y * stride_px + x];
-    };
-    bilinear_pack(pix(x0, y0), pix(x0 + 1, y0), pix(x0, y0 + 1), pix(x0 + 1, y0 + 1), fx, fy, r, g, b);
-}
-
-void warp_rows(const std::uint8_t *src, int src_stride, int y0, int y1)
-{
-    const int w = g_cache.w, h = g_cache.h;
-    const int src_px = src_stride / 4;
-    const std::uint32_t *in = reinterpret_cast<const std::uint32_t *>(src);
-    constexpr int kTile = 16;
-    const int tw = g_cache.tiles_x;
-    const std::uint8_t *live = g_cache.live.data();
-    for (int y = y0; y < y1; ++y) {
-        const size_t row = size_t(y) * size_t(w);
-        std::uint32_t *out = g_cache.warped.data() + row;
-        const std::int32_t *mx = g_cache.mx.data() + row;
-        const std::int32_t *my = g_cache.my.data() + row;
-        const int ty = y / kTile;
-        const std::uint8_t *live_row = live + size_t(ty) * size_t(tw);
-        for (int tx = 0; tx < tw; ++tx) {
-            if (!live_row[tx]) continue;
-            const int x0 = tx * kTile;
-            const int x1 = std::min(w, x0 + kTile);
-            for (int x = x0; x < x1; ++x) {
-                if (mx[x] == INT32_MIN) {
-                    out[x] = 0xFF000000u;
-                    continue;
-                }
-                float r, g, b;
-                bilinear_fixed(in, w, h, src_px, mx[x], my[x], &r, &g, &b);
-                out[x] = pack_rgb(r, g, b);
-            }
-        }
-    }
-}
-
-// Axis-aligned 2-tap lerp in 0-255 units. `x`/`y` may be fractional.
-void lerp_x(const std::uint32_t *img, int w, int y, float xf, float *r, float *g, float *b)
-{
-    const int x0 = int(std::floor(xf));
-    const float f = xf - float(x0);
-    auto at = [&](int x) -> std::uint32_t {
-        if (unsigned(x) >= unsigned(w) || y < 0) return 0;
-        return img[y * w + x];
-    };
-    const std::uint32_t a = at(x0), c = at(x0 + 1);
-    const float ia = 1.0f - f;
-    *r = float((a >> 16) & 255) * ia + float((c >> 16) & 255) * f;
-    *g = float((a >> 8) & 255) * ia + float((c >> 8) & 255) * f;
-    *b = float(a & 255) * ia + float(c & 255) * f;
-}
-
-void lerp_y(const std::uint32_t *img, int w, int h, int x, float yf, float *r, float *g, float *b)
-{
-    const int y0 = int(std::floor(yf));
-    const float f = yf - float(y0);
-    auto at = [&](int y) -> std::uint32_t {
-        if (unsigned(y) >= unsigned(h) || unsigned(x) >= unsigned(w)) return 0;
-        return img[y * w + x];
-    };
-    const std::uint32_t a = at(y0), c = at(y0 + 1);
-    const float ia = 1.0f - f;
-    *r = float((a >> 16) & 255) * ia + float((c >> 16) & 255) * f;
-    *g = float((a >> 8) & 255) * ia + float((c >> 8) & 255) * f;
-    *b = float(a & 255) * ia + float(c & 255) * f;
-}
-
-void fetch(const std::uint32_t *img, int w, int h, int x, int y, float *r, float *g, float *b)
-{
-    if (unsigned(x) >= unsigned(w) || unsigned(y) >= unsigned(h)) {
-        *r = *g = *b = 0;
-        return;
-    }
-    const std::uint32_t p = img[y * w + x];
-    *r = float((p >> 16) & 255);
-    *g = float((p >> 8) & 255);
-    *b = float(p & 255);
-}
-
-void bilinear_px(const std::uint32_t *img, int w, int h, float xf, float yf, float *r, float *g, float *b)
-{
-    const int x0 = int(std::floor(xf));
-    const int y0 = int(std::floor(yf));
-    const float fx = xf - float(x0);
-    const float fy = yf - float(y0);
-    const float ifx = 1.0f - fx, ify = 1.0f - fy;
-    float r00, g00, b00, r10, g10, b10, r01, g01, b01, r11, g11, b11;
-    fetch(img, w, h, x0, y0, &r00, &g00, &b00);
-    fetch(img, w, h, x0 + 1, y0, &r10, &g10, &b10);
-    fetch(img, w, h, x0, y0 + 1, &r01, &g01, &b01);
-    fetch(img, w, h, x0 + 1, y0 + 1, &r11, &g11, &b11);
-    *r = (r00 * ifx + r10 * fx) * ify + (r01 * ifx + r11 * fx) * fy;
-    *g = (g00 * ifx + g10 * fx) * ify + (g01 * ifx + g11 * fx) * fy;
-    *b = (b00 * ifx + b10 * fx) * ify + (b01 * ifx + b11 * fx) * fy;
-}
-
-// Unchecked interior samples. Caller guarantees the integer taps sit inside the buffer.
-inline void fetch_i(const std::uint32_t *img, int w, int x, int y, float *r, float *g, float *b)
-{
-    const std::uint32_t p = img[y * w + x];
-    *r = float((p >> 16) & 255);
-    *g = float((p >> 8) & 255);
-    *b = float(p & 255);
-}
-
-inline void lerp_x_i(const std::uint32_t *img, int w, int y, int x0, float f, float *r, float *g, float *b)
-{
-    const std::uint32_t a = img[y * w + x0];
-    const std::uint32_t c = img[y * w + x0 + 1];
-    const float ia = 1.0f - f;
-    *r = float((a >> 16) & 255) * ia + float((c >> 16) & 255) * f;
-    *g = float((a >> 8) & 255) * ia + float((c >> 8) & 255) * f;
-    *b = float(a & 255) * ia + float(c & 255) * f;
-}
-
-inline void lerp_y_i(const std::uint32_t *img, int w, int x, int y0, float f, float *r, float *g, float *b)
-{
-    const std::uint32_t a = img[y0 * w + x];
-    const std::uint32_t c = img[(y0 + 1) * w + x];
-    const float ia = 1.0f - f;
-    *r = float((a >> 16) & 255) * ia + float((c >> 16) & 255) * f;
-    *g = float((a >> 8) & 255) * ia + float((c >> 8) & 255) * f;
-    *b = float(a & 255) * ia + float(c & 255) * f;
-}
-
-void finish_color(float r, float g, float b, int x, int y, int w, float flick, std::uint32_t *out)
-{
-    const float scan_mask = g_cache.scan[size_t(y)];
-    apply_scan(&r, &g, &b, scan_mask, kScanColor);
-    const float triad = 1.12f * g_cache.row_dim[size_t(y)];
-    r *= g_cache.triad_r[size_t(x)] * triad;
-    g *= g_cache.triad_g[size_t(x)] * triad;
-    b *= g_cache.triad_b[size_t(x)] * triad;
-    r *= flick;
-    g *= flick;
-    b *= flick;
-    const float u = (float(x) + 0.5f) / float(w);
-    const float v = (float(y) + 0.5f) / float(g_cache.h);
-    const float dx = (u - 0.5f) * 1.06f;
-    const float dy = (v - 0.5f) * 1.15f;
-    const float dist = std::sqrt(dx * dx + dy * dy);
-    const float vig = 1.0f - smoothstepf(0.32f, 1.05f, dist);
-    const float vm = 0.68f + 0.32f * vig;
-    const float lift = 0.025f * (1.0f - dist) * (1.0f - dist);
-    const float cov = g_cache.bezel_color[size_t(y) * size_t(w) + size_t(x)];
-    r = (r * vm + lift) * cov;
-    g = (g * vm + lift) * cov;
-    b = (b * vm + lift) * cov;
-    *out = pack_rgb(clampf(r, 0.0f, 1.0f) * 255.0f, clampf(g, 0.0f, 1.0f) * 255.0f, clampf(b, 0.0f, 1.0f) * 255.0f);
-}
-
-void color_pixel_edge(const std::uint32_t *img, int w, int h, int x, int y, float s, float flick, std::uint32_t *out)
-{
-    const float px = float(x), py = float(y);
-    float cr, cg, cb, lr, lg, lb, rr, rg, rb, ur, ug, ub, dr, dg, db;
-    fetch(img, w, h, x, y, &cr, &cg, &cb);
-    lerp_x(img, w, y, px - 1.35f * s, &lr, &lg, &lb);
-    lerp_x(img, w, y, px + 1.35f * s, &rr, &rg, &rb);
-    lerp_y(img, w, h, x, py + 1.35f * s, &ur, &ug, &ub);
-    lerp_y(img, w, h, x, py - 1.35f * s, &dr, &dg, &db);
-    float r = (cr * 0.58f + (lr + rr + ur + dr) * 0.105f) * (1.0f / 255.0f);
-    float g = (cg * 0.58f + (lg + rg + ug + dg) * 0.105f) * (1.0f / 255.0f);
-    float b = (cb * 0.58f + (lb + rb + ub + db) * 0.105f) * (1.0f / 255.0f);
-    r += (rr / 255.0f - r) * 0.30f;
-    b += (lb / 255.0f - b) * 0.30f;
-    float g1r, g1g, g1b, g2r, g2g, g2b, g3r, g3g, g3b, g4r, g4g, g4b;
-    fetch(img, w, h, x + int(5.0f * s), y, &g1r, &g1g, &g1b);
-    fetch(img, w, h, x - int(5.0f * s), y, &g2r, &g2g, &g2b);
-    fetch(img, w, h, x, y + int(5.0f * s), &g3r, &g3g, &g3b);
-    fetch(img, w, h, x, y - int(5.0f * s), &g4r, &g4g, &g4b);
-    const float inv = 0.04f / 255.0f;
-    r += (g1r + g2r + g3r + g4r) * inv;
-    g += (g1g + g2g + g3g + g4g) * inv;
-    b += (g1b + g2b + g3b + g4b) * inv;
-    finish_color(r, g, b, x, y, w, flick, out);
-}
-
-void filter_color_rows(std::uint8_t *dst, int dst_stride, int y0, int y1, float flick)
-{
-    const int w = g_cache.w, h = g_cache.h;
-    const float s = kPixelScale;
-    const std::uint32_t *img = g_cache.warped.data();
-    const int x_lo = 8, x_hi = w - 8;
-    const int y_lo = 8, y_hi = h - 8;
-    constexpr int kTile = 16;
-    const int tw = g_cache.tiles_x;
-    const std::uint8_t *live = g_cache.live.data();
-    for (int y = y0; y < y1; ++y) {
-        std::uint32_t *out = reinterpret_cast<std::uint32_t *>(dst + y * dst_stride);
-        const std::uint8_t *live_row = live + size_t(y / kTile) * size_t(tw);
-        for (int tx = 0; tx < tw; ++tx) {
-            if (!live_row[tx]) continue;
-            const int xs = tx * kTile;
-            const int xe = std::min(w, xs + kTile);
-            for (int x = xs; x < xe; ++x) {
-                if (y < y_lo || y >= y_hi || x < x_lo || x >= x_hi) {
-                    color_pixel_edge(img, w, h, x, y, s, flick, &out[x]);
-                    continue;
-                }
-                float cr, cg, cb, lr, lg, lb, rr, rg, rb, ur, ug, ub, dr, dg, db;
-                fetch_i(img, w, x, y, &cr, &cg, &cb);
-                lerp_x_i(img, w, y, x - 2, 0.65f, &lr, &lg, &lb);
-                lerp_x_i(img, w, y, x + 1, 0.35f, &rr, &rg, &rb);
-                lerp_y_i(img, w, x, y + 1, 0.35f, &ur, &ug, &ub);
-                lerp_y_i(img, w, x, y - 2, 0.65f, &dr, &dg, &db);
-                float r = (cr * 0.58f + (lr + rr + ur + dr) * 0.105f) * (1.0f / 255.0f);
-                float g = (cg * 0.58f + (lg + rg + ug + dg) * 0.105f) * (1.0f / 255.0f);
-                float b = (cb * 0.58f + (lb + rb + ub + db) * 0.105f) * (1.0f / 255.0f);
-                r += (rr / 255.0f - r) * 0.30f;
-                b += (lb / 255.0f - b) * 0.30f;
-                float g1r, g1g, g1b, g2r, g2g, g2b, g3r, g3g, g3b, g4r, g4g, g4b;
-                fetch_i(img, w, x + 5, y, &g1r, &g1g, &g1b);
-                fetch_i(img, w, x - 5, y, &g2r, &g2g, &g2b);
-                fetch_i(img, w, x, y + 5, &g3r, &g3g, &g3b);
-                fetch_i(img, w, x, y - 5, &g4r, &g4g, &g4b);
-                const float inv = 0.04f / 255.0f;
-                r += (g1r + g2r + g3r + g4r) * inv;
-                g += (g1g + g2g + g3g + g4g) * inv;
-                b += (g1b + g2b + g3b + g4b) * inv;
-                finish_color(r, g, b, x, y, w, flick, &out[x]);
-            }
-        }
-    }
-}
-
-float grey255(float r, float g, float b)
-{
-    // Lunduke Video's weights (0.04 B, not Rec.709).
-    return (0.21f * r + 0.72f * g + 0.04f * b) * (1.0f / 255.0f);
-}
-
-void finish_bw(float yv, float halo, int x, int y, int w, int frame, float flick, std::uint32_t *out)
-{
-    float r = yv * 1.00f + halo * 1.00f * 0.24f;
-    float g = yv * 0.96f + halo * 0.96f * 0.24f;
-    float b = yv * 0.90f + halo * 0.90f * 0.24f;
-    apply_scan(&r, &g, &b, g_cache.scan[size_t(y)], kScanBw);
-    const float u = (float(x) + 0.5f) / float(w);
-    const float v = (float(y) + 0.5f) / float(g_cache.h);
-    const float grain = fast_grain(x, y, frame);
-    const float gn = (grain - 0.5f) * 0.05f;
-    r += gn;
-    g += gn;
-    b += gn;
-    r *= flick;
-    g *= flick;
-    b *= flick;
-    const float dx = (u - 0.5f) * 1.08f;
-    const float dy = (v - 0.5f) * 1.18f;
-    const float dist = std::sqrt(dx * dx + dy * dy);
-    const float vig = 1.0f - smoothstepf(0.28f, 1.02f, dist);
-    const float vm = 0.58f + 0.42f * vig;
-    const float lift = 0.04f * (1.0f - dist) * (1.0f - dist);
-    const float cov = g_cache.bezel_bw[size_t(y) * size_t(w) + size_t(x)];
-    r = (r * vm + lift) * cov;
-    g = (g * vm + lift) * cov;
-    b = (b * vm + lift) * cov;
-    *out = pack_rgb(clampf(r, 0.0f, 1.0f) * 255.0f, clampf(g, 0.0f, 1.0f) * 255.0f, clampf(b, 0.0f, 1.0f) * 255.0f);
-}
-
-void bw_pixel_edge(const std::uint32_t *img, int w, int h, int x, int y, float s, int frame, float flick, std::uint32_t *out)
-{
-    const float px = float(x), py = float(y);
-    float cr, cg, cb;
-    fetch(img, w, h, x, y, &cr, &cg, &cb);
-    const float yv = grey255(cr, cg, cb);
-    float t1r, t1g, t1b, t2r, t2g, t2b, t3r, t3g, t3b, t4r, t4g, t4b, t5r, t5g, t5b, t6r, t6g, t6b;
-    fetch(img, w, h, x + int(3.0f * s), y, &t1r, &t1g, &t1b);
-    fetch(img, w, h, x - int(3.0f * s), y, &t2r, &t2g, &t2b);
-    fetch(img, w, h, x, y + int(3.0f * s), &t3r, &t3g, &t3b);
-    fetch(img, w, h, x, y - int(3.0f * s), &t4r, &t4g, &t4b);
-    bilinear_px(img, w, h, px + 6.5f * s, py + 1.5f * s, &t5r, &t5g, &t5b);
-    bilinear_px(img, w, h, px - 6.5f * s, py - 1.5f * s, &t6r, &t6g, &t6b);
-    const float halo =
-        (grey255(t1r, t1g, t1b) + grey255(t2r, t2g, t2b) + grey255(t3r, t3g, t3b) + grey255(t4r, t4g, t4b) +
-         grey255(t5r, t5g, t5b) + grey255(t6r, t6g, t6b)) /
-        6.0f;
-    finish_bw(yv, halo, x, y, w, frame, flick, out);
-}
-
-void filter_bw_rows(std::uint8_t *dst, int dst_stride, int y0, int y1, int frame, float flick)
-{
-    const int w = g_cache.w, h = g_cache.h;
-    const float s = kPixelScale;
-    const std::uint32_t *img = g_cache.warped.data();
-    const int x_lo = 8, x_hi = w - 8;
-    const int y_lo = 8, y_hi = h - 8;
-    constexpr int kTile = 16;
-    const int tw = g_cache.tiles_x;
-    const std::uint8_t *live = g_cache.live.data();
-    for (int y = y0; y < y1; ++y) {
-        std::uint32_t *out = reinterpret_cast<std::uint32_t *>(dst + y * dst_stride);
-        const std::uint8_t *live_row = live + size_t(y / kTile) * size_t(tw);
-        for (int tx = 0; tx < tw; ++tx) {
-            if (!live_row[tx]) continue;
-            const int xs = tx * kTile;
-            const int xe = std::min(w, xs + kTile);
-            for (int x = xs; x < xe; ++x) {
-                if (y < y_lo || y >= y_hi || x < x_lo || x >= x_hi) {
-                    bw_pixel_edge(img, w, h, x, y, s, frame, flick, &out[x]);
-                    continue;
-                }
-                float cr, cg, cb;
-                fetch_i(img, w, x, y, &cr, &cg, &cb);
-                const float yv = grey255(cr, cg, cb);
-                float t1r, t1g, t1b, t2r, t2g, t2b, t3r, t3g, t3b, t4r, t4g, t4b, t5r, t5g, t5b, t6r, t6g, t6b;
-                fetch_i(img, w, x + 3, y, &t1r, &t1g, &t1b);
-                fetch_i(img, w, x - 3, y, &t2r, &t2g, &t2b);
-                fetch_i(img, w, x, y + 3, &t3r, &t3g, &t3b);
-                fetch_i(img, w, x, y - 3, &t4r, &t4g, &t4b);
-                bilinear_px(img, w, h, float(x) + 6.5f, float(y) + 1.5f, &t5r, &t5g, &t5b);
-                bilinear_px(img, w, h, float(x) - 6.5f, float(y) - 1.5f, &t6r, &t6g, &t6b);
-                const float halo =
-                    (grey255(t1r, t1g, t1b) + grey255(t2r, t2g, t2b) + grey255(t3r, t3g, t3b) + grey255(t4r, t4g, t4b) +
-                     grey255(t5r, t5g, t5b) + grey255(t6r, t6g, t6b)) /
-                    6.0f;
-                finish_bw(yv, halo, x, y, w, frame, flick, &out[x]);
-            }
-        }
-    }
-}
-
-constexpr int kTileSize = 16;
-
-void dilate_tiles(std::vector<std::uint8_t> &m, int tw, int th, int radius)
-{
-    if (radius <= 0) return;
-    std::vector<std::uint8_t> src = m;
-    for (int y = 0; y < th; ++y) {
-        for (int x = 0; x < tw; ++x) {
-            if (!src[size_t(y) * size_t(tw) + size_t(x)]) continue;
-            const int x0 = std::max(0, x - radius), x1 = std::min(tw - 1, x + radius);
-            const int y0 = std::max(0, y - radius), y1 = std::min(th - 1, y + radius);
-            for (int yy = y0; yy <= y1; ++yy)
-                for (int xx = x0; xx <= x1; ++xx)
-                    m[size_t(yy) * size_t(tw) + size_t(xx)] = 1;
-        }
-    }
-}
-
-// Mark output 16x16 tiles that sample a lit region of the vector frame.
-// Each output tile looks up the barrel-warped source of its 3x3 probes,
-// tests the source occupancy in that small AABB (padded for bloom), and
-// is marked live only if a lit source tile is actually seen. A typical
-// vector screen is almost all black, so the expensive warp/filter skips
-// most of the framebuffer.
-void mark_live_tiles(const std::uint8_t *src, int stride, int w, int h)
-{
-    const int tw = g_cache.tiles_x, th = g_cache.tiles_y;
-    std::vector<std::uint8_t> occ(size_t(tw) * size_t(th), 0);
-    for (int y = 0; y < h; ++y) {
-        const std::uint32_t *row = reinterpret_cast<const std::uint32_t *>(src + y * stride);
-        const int ty = y / kTileSize;
-        std::uint8_t *occ_row = occ.data() + size_t(ty) * size_t(tw);
-        // A tile is occupied when any pixel has a colour channel above 3 (about 1%): the
-        // faint tails of the afterglow and glow falloff would otherwise light up the
-        // whole screen for nothing visible. 16 pixels (64 bytes) at a time.
-        const int full = w / kTileSize;
-        for (int tx = 0; tx < full; ++tx) {
-            std::uint64_t v[8];
-            std::memcpy(v, row + tx * kTileSize, 64);
-            std::uint64_t any = 0;
-            for (int j = 0; j < 8; ++j) any |= v[j];
-            if (any & 0x00FCFCFC00FCFCFCull) occ_row[tx] = 1;
-        }
-        for (int x = full * kTileSize; x < w; ++x) {
-            if (row[x] & 0x00FCFCFCu) occ_row[x / kTileSize] = 1;
-        }
-    }
-    auto &live = g_cache.live;
-    std::fill(live.begin(), live.end(), 0);
-    const float fw = float(w), fh = float(h);
-    constexpr int kPad = 8;  // bloom / soft-blur radius in source pixels
-    for (int ty = 0; ty < th; ++ty) {
-        for (int tx = 0; tx < tw; ++tx) {
+    // Source box per output tile: probe a 3x3 grid, pad by 2 source pixels for the
+    // bilinear taps and the curvature between probes.
+    c.box.assign(size_t(c.tiles_x) * size_t(c.tiles_y) * 4, -1);
+    for (int ty = 0; ty < c.tiles_y; ++ty) {
+        for (int tx = 0; tx < c.tiles_x; ++tx) {
             int minx = w, miny = h, maxx = 0, maxy = 0;
             bool any = false;
             for (int sy = 0; sy <= 2; ++sy) {
                 for (int sx = 0; sx <= 2; ++sx) {
-                    const int px = std::min(w - 1, tx * kTileSize + sx * (kTileSize / 2));
-                    const int py = std::min(h - 1, ty * kTileSize + sy * (kTileSize / 2));
+                    const int px = std::min(w - 1, tx * kT + sx * (kT / 2));
+                    const int py = std::min(h - 1, ty * kT + sy * (kT / 2));
                     const float u = (float(px) + 0.5f) / fw;
                     const float v = (float(py) + 0.5f) / fh;
                     float bu, bv;
@@ -675,58 +318,534 @@ void mark_live_tiles(const std::uint8_t *src, int stride, int w, int h)
                 }
             }
             if (!any) continue;
-            const int x0 = std::max(0, (minx - kPad) / kTileSize);
-            const int y0 = std::max(0, (miny - kPad) / kTileSize);
-            const int x1 = std::min(tw - 1, (maxx + kPad) / kTileSize);
-            const int y1 = std::min(th - 1, (maxy + kPad) / kTileSize);
-            bool hit = false;
-            for (int yy = y0; yy <= y1 && !hit; ++yy) {
-                for (int xx = x0; xx <= x1; ++xx) {
-                    if (occ[size_t(yy) * size_t(tw) + size_t(xx)]) {
-                        hit = true;
-                        break;
-                    }
-                }
-            }
-            if (hit) live[size_t(ty) * size_t(tw) + size_t(tx)] = 1;
+            std::int16_t *b = &c.box[(size_t(ty) * size_t(c.tiles_x) + size_t(tx)) * 4];
+            b[0] = std::int16_t(std::max(0, (minx - 2) / kT));
+            b[1] = std::int16_t(std::max(0, (miny - 2) / kT));
+            b[2] = std::int16_t(std::min(c.tiles_x - 1, (maxx + 2) / kT));
+            b[3] = std::int16_t(std::min(c.tiles_y - 1, (maxy + 2) / kT));
         }
     }
-    // One extra output tile so a bloom tap at the edge of a live tile still
-    // has warped neighbours.
-    dilate_tiles(live, tw, th, 1);
+    c.occ.assign(size_t(c.tiles_x + 1) * size_t(c.tiles_y + 1), 0);
+    c.raw.assign(size_t(c.tiles_x) * size_t(c.tiles_y), 0);
+    c.live.assign(size_t(c.tiles_x) * size_t(c.tiles_y), 0);
+    c.out.resize(n);
+    c.scratch.clear();
 }
 
-void fill_empty_color(std::uint8_t *dst, int stride, int w, int h)
+void ensure_color_tables()
 {
-    const std::uint32_t *src = g_cache.empty_color.data();
-    if (stride == w * 4) {
-        std::memcpy(dst, src, size_t(w) * size_t(h) * 4);
-        return;
+    CrtCache &c = g_cache;
+    if (!c.col_a.empty()) return;
+    const int w = c.w, h = c.h;
+    const size_t n = size_t(w) * size_t(h);
+    c.col_a.resize(n);
+    c.col_b.resize(n);
+    c.empty_color.resize(n);
+    const float fw = float(w), fh = float(h);
+    for (int y = 0; y < h; ++y) {
+        const float v = (float(y) + 0.5f) / fh;
+        for (int x = 0; x < w; ++x) {
+            const size_t i = size_t(y) * size_t(w) + size_t(x);
+            const float u = (float(x) + 0.5f) / fw;
+            const float cov = bezel(u, v, fw, fh, 0.048f);
+            const float dx = (u - 0.5f) * 1.06f;
+            const float dy = (v - 0.5f) * 1.15f;
+            const float dist = std::sqrt(dx * dx + dy * dy);
+            const float vig = 1.0f - smoothstepf(0.32f, 1.05f, dist);
+            const float vm = 0.68f + 0.32f * vig;
+            const float lift = 0.025f * (1.0f - dist) * (1.0f - dist);
+            c.col_a[i] = vm * cov;
+            c.col_b[i] = lift * cov;
+            // The empty screen used a slightly different vignette-free lift in the
+            // original (same lift term, no vm), identical to col_b.
+            const float e = clampf(lift * cov, 0.0f, 1.0f) * 255.0f;
+            c.empty_color[i] = pack_rgb(e, e, e);
+        }
     }
-    for (int y = 0; y < h; ++y)
-        std::memcpy(dst + y * stride, src + size_t(y) * size_t(w), size_t(w) * 4);
 }
 
-void fill_empty_bw_rows(std::uint8_t *dst, int stride, int y0, int y1, int w, int frame, float flick)
+void ensure_bw_tables()
 {
-    const float *scale = g_cache.bw_scale.data();
-    const float *base = g_cache.bw_base.data();
-    constexpr int kTile = 16;
-    const int tw = g_cache.tiles_x;
-    const std::uint8_t *live = g_cache.live.data();
-    for (int y = y0; y < y1; ++y) {
-        std::uint32_t *out = reinterpret_cast<std::uint32_t *>(dst + y * stride);
-        const std::uint8_t *live_row = live + size_t(y / kTile) * size_t(tw);
-        const size_t row = size_t(y) * size_t(w);
-        for (int tx = 0; tx < tw; ++tx) {
-            if (live_row[tx]) continue;
-            const int xs = tx * kTile;
-            const int xe = std::min(w, xs + kTile);
-            for (int x = xs; x < xe; ++x) {
-                const float v = (fast_grain(x, y, frame) - 0.5f) * 0.05f * flick * scale[row + size_t(x)] + base[row + size_t(x)];
-                const float e = clampf(v, 0.0f, 1.0f) * 255.0f;
-                out[x] = pack_rgb(e, e, e);
+    CrtCache &c = g_cache;
+    if (!c.bw_scale.empty()) return;
+    const int w = c.w, h = c.h;
+    const size_t n = size_t(w) * size_t(h);
+    c.bw_scale.resize(n);
+    c.bw_base.resize(n);
+    const float fw = float(w), fh = float(h);
+    for (int y = 0; y < h; ++y) {
+        const float v = (float(y) + 0.5f) / fh;
+        for (int x = 0; x < w; ++x) {
+            const size_t i = size_t(y) * size_t(w) + size_t(x);
+            const float u = (float(x) + 0.5f) / fw;
+            const float dx = (u - 0.5f) * 1.08f;
+            const float dy = (v - 0.5f) * 1.18f;
+            const float dist = std::sqrt(dx * dx + dy * dy);
+            const float vig = 1.0f - smoothstepf(0.28f, 1.02f, dist);
+            const float vm = 0.58f + 0.42f * vig;
+            const float lift = 0.04f * (1.0f - dist) * (1.0f - dist);
+            const float cov = bezel(u, v, fw, fh, 0.055f);
+            c.bw_scale[i] = vm * cov;
+            c.bw_base[i] = lift * cov;
+        }
+    }
+}
+
+void ensure_cache(int w, int h, int workers, int planes_per_slot)
+{
+    CrtCache &c = g_cache;
+    if (c.w != w || c.h != h) build_base(w, h);
+    if (int(c.scratch.size()) != workers) c.scratch.assign(size_t(workers), Scratch());
+    const size_t plane_floats = size_t(kSlots) * size_t(planes_per_slot) * size_t(c.stride);
+    for (auto &s : c.scratch) {
+        if (s.planes.size() != plane_floats) {
+            s.planes.assign(plane_floats, 0.0f);
+            s.dirty.assign(size_t(kSlots) * size_t(c.tiles_x), 0);
+        }
+        if (s.zero.size() != size_t(c.stride)) s.zero.assign(size_t(c.stride), 0.0f);
+        if (s.row_out.size() != size_t(w)) s.row_out.resize(size_t(w));
+    }
+}
+
+// --- Tile classification --------------------------------------------------------
+
+// Occupancy of the source frame per tile: a tile is lit when any pixel has a colour
+// channel above 3 (about 1%), so the faint tails of the afterglow and glow falloff
+// do not light up the whole screen for nothing visible.
+void occupancy_rows(const std::uint8_t *src, int stride, int ty0, int ty1)
+{
+    CrtCache &c = g_cache;
+    const int w = c.w, h = c.h, tw = c.tiles_x;
+    for (int ty = ty0; ty < ty1; ++ty) {
+        std::int32_t *occ_row = c.occ.data() + size_t(ty + 1) * size_t(tw + 1) + 1;
+        for (int tx = 0; tx < tw; ++tx) occ_row[tx] = 0;
+        const int ya = ty * kT, yb = std::min(h, ya + kT);
+        for (int y = ya; y < yb; ++y) {
+            const std::uint32_t *row = reinterpret_cast<const std::uint32_t *>(src + size_t(y) * size_t(stride));
+            const int full = w / kT;
+            for (int tx = 0; tx < full; ++tx) {
+                std::uint64_t v[4];
+                std::memcpy(v, row + tx * kT, 32);
+                const std::uint64_t any = v[0] | v[1] | v[2] | v[3];
+                if (any & 0x00FCFCFC00FCFCFCull) occ_row[tx] = 1;
             }
+            for (int x = full * kT; x < w; ++x) {
+                if (row[x] & 0x00FCFCFCu) occ_row[x / kT] = 1;
+            }
+        }
+    }
+}
+
+void classify_tiles()
+{
+    CrtCache &c = g_cache;
+    const int tw = c.tiles_x, th = c.tiles_y, ow = tw + 1;
+    // Turn the 0/1 occupancy into a summed-area table (row 0 and column 0 stay 0).
+    for (int ty = 0; ty < th; ++ty) {
+        std::int32_t *cur = c.occ.data() + size_t(ty + 1) * size_t(ow);
+        const std::int32_t *prev = c.occ.data() + size_t(ty) * size_t(ow);
+        std::int32_t run = 0;
+        cur[0] = 0;
+        for (int tx = 0; tx < tw; ++tx) {
+            run += cur[tx + 1];
+            cur[tx + 1] = prev[tx + 1] + run;
+        }
+    }
+    for (int ty = 0; ty < th; ++ty) {
+        for (int tx = 0; tx < tw; ++tx) {
+            const size_t t = size_t(ty) * size_t(tw) + size_t(tx);
+            const std::int16_t *b = &c.box[t * 4];
+            std::uint8_t lit = 0;
+            if (b[0] >= 0) {
+                const std::int32_t *o = c.occ.data();
+                const std::int32_t s = o[size_t(b[3] + 1) * size_t(ow) + size_t(b[2] + 1)] - o[size_t(b[1]) * size_t(ow) + size_t(b[2] + 1)] -
+                                       o[size_t(b[3] + 1) * size_t(ow) + size_t(b[0])] + o[size_t(b[1]) * size_t(ow) + size_t(b[0])];
+                lit = s > 0;
+            }
+            c.raw[t] = lit;
+        }
+    }
+    // A pixel needs filtering when any tile within one tile (8 px, more than any tap) is lit.
+    std::fill(c.live.begin(), c.live.end(), 0);
+    for (int ty = 0; ty < th; ++ty) {
+        for (int tx = 0; tx < tw; ++tx) {
+            if (!c.raw[size_t(ty) * size_t(tw) + size_t(tx)]) continue;
+            for (int yy = std::max(0, ty - 1); yy <= std::min(th - 1, ty + 1); ++yy)
+                for (int xx = std::max(0, tx - 1); xx <= std::min(tw - 1, tx + 1); ++xx) c.live[size_t(yy) * size_t(tw) + size_t(xx)] = 1;
+        }
+    }
+}
+
+// --- Warp into the ring -----------------------------------------------------------
+
+// 8-bit-weight bilinear on packed pixels, two channels per 32-bit lane pair, rounded.
+inline std::uint32_t lerp2(std::uint32_t a, std::uint32_t b, std::uint32_t f)
+{
+    return ((a * (256u - f) + b * f + 0x00800080u) >> 8) & 0x00FF00FFu;
+}
+
+inline void sample(const std::uint32_t *src, int w, int h, int stride_px, std::int32_t sx, std::int32_t sy, float *r, float *g, float *b)
+{
+    const int x0 = sx >> 16, y0 = sy >> 16;
+    const std::uint32_t fx = (std::uint32_t(sx) >> 8) & 0xFFu, fy = (std::uint32_t(sy) >> 8) & 0xFFu;
+    std::uint32_t p00, p10, p01, p11;
+    if (unsigned(x0) < unsigned(w - 1) && unsigned(y0) < unsigned(h - 1)) {
+        const std::uint32_t *row0 = src + size_t(y0) * size_t(stride_px) + size_t(x0);
+        const std::uint32_t *row1 = row0 + stride_px;
+        p00 = row0[0];
+        p10 = row0[1];
+        p01 = row1[0];
+        p11 = row1[1];
+    } else {
+        auto pix = [&](int x, int y) -> std::uint32_t {
+            if (unsigned(x) >= unsigned(w) || unsigned(y) >= unsigned(h)) return 0;
+            return src[size_t(y) * size_t(stride_px) + size_t(x)];
+        };
+        p00 = pix(x0, y0);
+        p10 = pix(x0 + 1, y0);
+        p01 = pix(x0, y0 + 1);
+        p11 = pix(x0 + 1, y0 + 1);
+    }
+    const std::uint32_t rb = lerp2(lerp2(p00 & 0x00FF00FFu, p10 & 0x00FF00FFu, fx), lerp2(p01 & 0x00FF00FFu, p11 & 0x00FF00FFu, fx), fy);
+    const std::uint32_t ag = lerp2(lerp2((p00 >> 8) & 0x00FF00FFu, (p10 >> 8) & 0x00FF00FFu, fx),
+                                   lerp2((p01 >> 8) & 0x00FF00FFu, (p11 >> 8) & 0x00FF00FFu, fx), fy);
+    *r = float(rb >> 16);
+    *g = float(ag & 0xFFu);
+    *b = float(rb & 0xFFu);
+}
+
+struct Ring {
+    float *planes;   // [slot][channel][stride]
+    float *zero;
+    std::uint8_t *dirty;
+    int channels;
+    const float *row(int y, int ch, int h) const
+    {
+        if (y < 0 || y >= h) return zero + kPad;
+        return planes + (size_t(y & (kSlots - 1)) * size_t(channels) + size_t(ch)) * size_t(g_cache.stride) + kPad;
+    }
+    float *slot(int y, int ch) { return planes + (size_t(y & (kSlots - 1)) * size_t(channels) + size_t(ch)) * size_t(g_cache.stride) + kPad; }
+};
+
+// Load source row `y` (warped) into its ring slot: clear what the slot's previous row
+// wrote, then warp the lit tiles of this row.
+void load_row(Ring &ring, const std::uint8_t *src, int src_stride, int y)
+{
+    CrtCache &c = g_cache;
+    const int w = c.w, h = c.h, tw = c.tiles_x;
+    const std::uint32_t *in = reinterpret_cast<const std::uint32_t *>(src);
+    const int src_px = src_stride / 4;
+    std::uint8_t *dirty = ring.dirty + size_t(y & (kSlots - 1)) * size_t(tw);
+    for (int tx = 0; tx < tw; ++tx) {
+        if (!dirty[tx]) continue;
+        dirty[tx] = 0;
+        const int xa = tx * kT, n = std::min(w, xa + kT) - xa;
+        for (int ch = 0; ch < ring.channels; ++ch) std::memset(ring.slot(y, ch) + xa, 0, size_t(n) * sizeof(float));
+    }
+    const std::uint8_t *raw = c.raw.data() + size_t(y / kT) * size_t(tw);
+    const size_t row = size_t(y) * size_t(w);
+    const std::int32_t *mx = c.mx.data() + row;
+    const std::int32_t *my = c.my.data() + row;
+    if (ring.channels == 3) {
+        float *pr = ring.slot(y, 0), *pg = ring.slot(y, 1), *pb = ring.slot(y, 2);
+        for (int tx = 0; tx < tw; ++tx) {
+            if (!raw[tx]) continue;
+            dirty[tx] = 1;
+            const int xa = tx * kT, xb = std::min(w, xa + kT);
+            for (int x = xa; x < xb; ++x) {
+                if (mx[x] == INT32_MIN) continue;
+                sample(in, w, h, src_px, mx[x], my[x], &pr[x], &pg[x], &pb[x]);
+            }
+        }
+    } else {
+        float *pg = ring.slot(y, 0);
+        for (int tx = 0; tx < tw; ++tx) {
+            if (!raw[tx]) continue;
+            dirty[tx] = 1;
+            const int xa = tx * kT, xb = std::min(w, xa + kT);
+            for (int x = xa; x < xb; ++x) {
+                if (mx[x] == INT32_MIN) continue;
+                float r, g, b;
+                sample(in, w, h, src_px, mx[x], my[x], &r, &g, &b);
+                pg[x] = 0.21f * r + 0.72f * g + 0.04f * b;  // Lunduke Video's grey weights
+            }
+        }
+    }
+}
+
+// --- Filters ------------------------------------------------------------------------
+
+inline std::uint32_t grain_row_const(int y, int frame) { return std::uint32_t(y) * 3812015801u ^ std::uint32_t(frame) * 747796405u; }
+
+inline float grain_at(std::uint32_t xh, std::uint32_t n0)
+{
+    std::uint32_t n = xh ^ n0;
+    n ^= n >> 16;
+    n *= 0x7feb352du;
+    n ^= n >> 15;
+    return float(n & 0x00ffffffu) * (1.0f / 16777216.0f);
+}
+
+inline std::uint32_t to_byte(float v)
+{
+    float t = v * 255.0f + 0.5f;
+    t = t < 0.0f ? 0.0f : t;
+    t = t > 255.0f ? 255.0f : t;
+    return std::uint32_t(int(t));
+}
+
+#if defined(__SSE2__)
+inline __m128i mullo32(__m128i a, __m128i b)
+{
+    const __m128i t0 = _mm_mul_epu32(a, b);
+    const __m128i t1 = _mm_mul_epu32(_mm_srli_si128(a, 4), _mm_srli_si128(b, 4));
+    return _mm_unpacklo_epi32(_mm_shuffle_epi32(t0, _MM_SHUFFLE(0, 0, 2, 0)), _mm_shuffle_epi32(t1, _MM_SHUFFLE(0, 0, 2, 0)));
+}
+
+// Four grain values in [0, 1): the same hash as grain_at, four pixels at a time.
+inline __m128 grain4(const std::uint32_t *xh, __m128i n0)
+{
+    __m128i n = _mm_xor_si128(_mm_loadu_si128(reinterpret_cast<const __m128i *>(xh)), n0);
+    n = _mm_xor_si128(n, _mm_srli_epi32(n, 16));
+    n = mullo32(n, _mm_set1_epi32(int(0x7feb352du)));
+    n = _mm_xor_si128(n, _mm_srli_epi32(n, 15));
+    n = _mm_and_si128(n, _mm_set1_epi32(0x00ffffff));
+    return _mm_mul_ps(_mm_cvtepi32_ps(n), _mm_set1_ps(1.0f / 16777216.0f));
+}
+
+// float (0..1 scale) to a byte in each 32-bit lane
+inline __m128i byte4(__m128 v)
+{
+    __m128 t = _mm_add_ps(_mm_mul_ps(v, _mm_set1_ps(255.0f)), _mm_set1_ps(0.5f));
+    t = _mm_min_ps(_mm_max_ps(t, _mm_setzero_ps()), _mm_set1_ps(255.0f));
+    return _mm_cvttps_epi32(t);
+}
+#endif
+
+// Colour filter for pixels [xa, xb) of row y: soften + misconvergence + bloom, scanline,
+// triad mask, flicker, vignette, bezel. The taps are symmetric sums of neighbours.
+void filter_color_span(const Ring &ring, int y, int xa, int xb, float flick, std::uint32_t *out)
+{
+    const CrtCache &c = g_cache;
+    const int h = c.h, w = c.w;
+    const float *P[3][11];
+    for (int ch = 0; ch < 3; ++ch)
+        for (int k = -5; k <= 5; ++k) P[ch][k + 5] = ring.row(y + k, ch, h);
+    const float mask = c.scan[size_t(y)];
+    // apply_scan: scan / t is linear in t, so the multiplier is c0 + c1 * t.
+    const float c0 = 1.0f + kScanColor * (-0.3f + 0.6f * mask);
+    const float c1 = kScanColor * (0.1f - 0.3f * mask);
+    const float row_k = 1.12f * c.row_dim[size_t(y)] * flick;
+    const float *a_t = c.col_a.data() + size_t(y) * size_t(w);
+    const float *b_t = c.col_b.data() + size_t(y) * size_t(w);
+    const float *tr = c.triad_r.data(), *tg = c.triad_g.data(), *tb = c.triad_b.data();
+    constexpr float k58 = 0.58f, k1 = 0.105f * 0.65f, k2 = 0.105f * 0.35f, kg = 0.04f;
+    constexpr float inv = 1.0f / 255.0f;
+    const int n = xb - xa;
+    float acc[3][kT * 4];
+    // Work in chunks of up to 32 pixels so the per-channel sums stay in registers/L1.
+    for (int x0 = 0; x0 < n; x0 += kT * 4) {
+        const int m = std::min(kT * 4, n - x0);
+        for (int ch = 0; ch < 3; ++ch) {
+            const float *c0p = P[ch][5] + xa + x0;
+            const float *um1 = P[ch][4] + xa + x0, *up1 = P[ch][6] + xa + x0;
+            const float *um2 = P[ch][3] + xa + x0, *up2 = P[ch][7] + xa + x0;
+            const float *um5 = P[ch][0] + xa + x0, *up5 = P[ch][10] + xa + x0;
+            float *a = acc[ch];
+            for (int i = 0; i < m; ++i) {
+                const float centre = c0p[i];
+                const float s1 = c0p[i - 1] + c0p[i + 1] + um1[i] + up1[i];
+                const float s2 = c0p[i - 2] + c0p[i + 2] + um2[i] + up2[i];
+                const float s5 = c0p[i - 5] + c0p[i + 5] + um5[i] + up5[i];
+                a[i] = k58 * centre + (k1 * s1 + k2 * s2) + kg * s5;
+            }
+        }
+        // Misconvergence: red leans toward the right tap, blue toward the left one.
+        {
+            const float *r0 = P[0][5] + xa + x0;
+            const float *b0 = P[2][5] + xa + x0;
+            float *ar = acc[0], *ab = acc[2];
+            for (int i = 0; i < m; ++i) {
+                const float rr = 0.65f * r0[i + 1] + 0.35f * r0[i + 2];
+                const float lb = 0.35f * b0[i - 2] + 0.65f * b0[i - 1];
+                // The glow taps were added above; the lean applies to the unglowed value.
+                const float gr = kg * (r0[i - 5] + r0[i + 5] + P[0][0][xa + x0 + i] + P[0][10][xa + x0 + i]);
+                const float gb = kg * (b0[i - 5] + b0[i + 5] + P[2][0][xa + x0 + i] + P[2][10][xa + x0 + i]);
+                ar[i] = (ar[i] - gr) * 0.7f + rr * 0.3f + gr;
+                ab[i] = (ab[i] - gb) * 0.7f + lb * 0.3f + gb;
+            }
+        }
+        std::uint32_t *o = out + x0;
+        const float *at = a_t + xa + x0, *bt = b_t + xa + x0;
+        const float *trp = tr + xa + x0, *tgp = tg + xa + x0, *tbp = tb + xa + x0;
+        int i = 0;
+#if defined(__SSE2__)
+        {
+            const __m128 vinv = _mm_set1_ps(inv), vc0 = _mm_set1_ps(c0), vc1 = _mm_set1_ps(c1), vrk = _mm_set1_ps(row_k);
+            const __m128i opaque = _mm_set1_epi32(int(0xFF000000u));
+            for (; i + 4 <= m; i += 4) {
+                const __m128 r = _mm_mul_ps(_mm_loadu_ps(acc[0] + i), vinv);
+                const __m128 g = _mm_mul_ps(_mm_loadu_ps(acc[1] + i), vinv);
+                const __m128 b = _mm_mul_ps(_mm_loadu_ps(acc[2] + i), vinv);
+                const __m128 tt = _mm_max_ps(_mm_max_ps(r, g), b);
+                const __m128 q = _mm_mul_ps(_mm_mul_ps(_mm_add_ps(vc0, _mm_mul_ps(vc1, tt)), vrk), _mm_loadu_ps(at + i));
+                const __m128 ob = _mm_loadu_ps(bt + i);
+                const __m128i r8 = byte4(_mm_add_ps(_mm_mul_ps(_mm_mul_ps(r, q), _mm_loadu_ps(trp + i)), ob));
+                const __m128i g8 = byte4(_mm_add_ps(_mm_mul_ps(_mm_mul_ps(g, q), _mm_loadu_ps(tgp + i)), ob));
+                const __m128i b8 = byte4(_mm_add_ps(_mm_mul_ps(_mm_mul_ps(b, q), _mm_loadu_ps(tbp + i)), ob));
+                const __m128i px = _mm_or_si128(_mm_or_si128(opaque, _mm_slli_epi32(r8, 16)), _mm_or_si128(_mm_slli_epi32(g8, 8), b8));
+                _mm_storeu_si128(reinterpret_cast<__m128i *>(o + i), px);
+            }
+        }
+#endif
+        for (; i < m; ++i) {
+            const float r = acc[0][i] * inv, g = acc[1][i] * inv, b = acc[2][i] * inv;
+            const float tt = std::max(std::max(r, g), b);
+            const float q = (c0 + c1 * tt) * row_k * at[i];
+            const float ob = bt[i];
+            o[i] = 0xFF000000u | (to_byte(r * q * trp[i] + ob) << 16) | (to_byte(g * q * tgp[i] + ob) << 8) | to_byte(b * q * tbp[i] + ob);
+        }
+    }
+}
+
+void filter_bw_span(const Ring &ring, int y, int xa, int xb, int frame, float flick, std::uint32_t *out)
+{
+    const CrtCache &c = g_cache;
+    const int h = c.h, w = c.w;
+    const float *G[7];
+    for (int k = -3; k <= 3; ++k) G[k + 3] = ring.row(y + k, 0, h);
+    const float mask = c.scan[size_t(y)];
+    const float c0 = 1.0f + kScanBw * (-0.3f + 0.6f * mask);
+    const float c1 = kScanBw * (0.1f - 0.3f * mask);
+    const float *sc = c.bw_scale.data() + size_t(y) * size_t(w);
+    const float *bs = c.bw_base.data() + size_t(y) * size_t(w);
+    const std::uint32_t n0 = grain_row_const(y, frame);
+    const std::uint32_t *xh = c.xhash.data();
+    constexpr float inv = 1.0f / 255.0f;
+    const float *g0 = G[3], *gp1 = G[4], *gp2 = G[5], *gp3 = G[6], *gm1 = G[2], *gm2 = G[1], *gm3 = G[0];
+    int x = xa;
+#if defined(__SSE2__)
+    {
+        const __m128 vinv = _mm_set1_ps(inv), vc0 = _mm_set1_ps(c0), vc1 = _mm_set1_ps(c1), vfl = _mm_set1_ps(flick);
+        const __m128 q25 = _mm_set1_ps(0.25f), sixth = _mm_set1_ps(1.0f / 6.0f), t24 = _mm_set1_ps(0.24f);
+        const __m128 half = _mm_set1_ps(0.5f), amp = _mm_set1_ps(0.05f);
+        const __m128i vn0 = _mm_set1_epi32(int(n0));
+        const __m128i opaque = _mm_set1_epi32(int(0xFF000000u));
+        auto L = [](const float *p) { return _mm_loadu_ps(p); };
+        for (; x + 4 <= xb; x += 4) {
+            const __m128 yv = L(g0 + x);
+            __m128 far4 = _mm_add_ps(_mm_add_ps(L(g0 + x + 3), L(g0 + x - 3)), _mm_add_ps(L(gp3 + x), L(gm3 + x)));
+            __m128 s5 = _mm_add_ps(_mm_add_ps(L(gp1 + x + 6), L(gp1 + x + 7)), _mm_add_ps(L(gp2 + x + 6), L(gp2 + x + 7)));
+            __m128 s6 = _mm_add_ps(_mm_add_ps(L(gm2 + x - 7), L(gm2 + x - 6)), _mm_add_ps(L(gm1 + x - 7), L(gm1 + x - 6)));
+            const __m128 halo = _mm_mul_ps(_mm_add_ps(far4, _mm_mul_ps(q25, _mm_add_ps(s5, s6))), sixth);
+            const __m128 q = _mm_mul_ps(_mm_add_ps(yv, _mm_mul_ps(halo, t24)), vinv);
+            const __m128 base = _mm_mul_ps(q, _mm_add_ps(vc0, _mm_mul_ps(vc1, q)));
+            const __m128 gn = _mm_mul_ps(_mm_sub_ps(grain4(xh + x, vn0), half), amp);
+            const __m128 s = L(sc + x), b = L(bs + x);
+            auto chan = [&](float tint) {
+                const __m128 v = _mm_mul_ps(_mm_add_ps(_mm_mul_ps(base, _mm_set1_ps(tint)), gn), vfl);
+                return byte4(_mm_add_ps(_mm_mul_ps(v, s), b));
+            };
+            const __m128i r8 = chan(1.00f), g8 = chan(0.96f), b8 = chan(0.90f);
+            const __m128i px = _mm_or_si128(_mm_or_si128(opaque, _mm_slli_epi32(r8, 16)), _mm_or_si128(_mm_slli_epi32(g8, 8), b8));
+            _mm_storeu_si128(reinterpret_cast<__m128i *>(out + (x - xa)), px);
+        }
+    }
+#endif
+    for (; x < xb; ++x) {
+        const float yv = g0[x];
+        const float halo = (g0[x + 3] + g0[x - 3] + gp3[x] + gm3[x] +
+                            0.25f * (gp1[x + 6] + gp1[x + 7] + gp2[x + 6] + gp2[x + 7]) +
+                            0.25f * (gm2[x - 7] + gm2[x - 6] + gm1[x - 7] + gm1[x - 6])) *
+                           (1.0f / 6.0f);
+        const float q = (yv + halo * 0.24f) * inv;
+        const float base = q * (c0 + c1 * q);
+        const float gn = (grain_at(xh[x], n0) - 0.5f) * 0.05f;
+        const float s = sc[x], b = bs[x];
+        const std::uint32_t r8 = to_byte(((base * 1.00f + gn) * flick) * s + b);
+        const std::uint32_t g8 = to_byte(((base * 0.96f + gn) * flick) * s + b);
+        const std::uint32_t b8 = to_byte(((base * 0.90f + gn) * flick) * s + b);
+        out[x - xa] = 0xFF000000u | (r8 << 16) | (g8 << 8) | b8;
+    }
+}
+
+// Fused warp + filter for rows [y0, y1) into the cache's output buffer, live tiles only.
+void filter_band(Scratch &sc, const std::uint8_t *src, int src_stride, int y0, int y1, DisplayMode mode, int frame, float flick)
+{
+    CrtCache &c = g_cache;
+    const int w = c.w, h = c.h, tw = c.tiles_x;
+    const bool color = mode == DisplayMode::CrtColor;
+    Ring ring{sc.planes.data(), sc.zero.data(), sc.dirty.data(), color ? 3 : 1};
+    const int reach = color ? 5 : 3;
+    // The slots may hold rows from another band: forget them (clears only what was written).
+    for (int y = y0 - reach; y < y0 + reach; ++y) {
+        if (y >= 0 && y < h) load_row(ring, src, src_stride, y);
+    }
+    for (int y = y0; y < y1; ++y) {
+        if (y + reach < h) load_row(ring, src, src_stride, y + reach);
+        const std::uint8_t *live = c.live.data() + size_t(y / kT) * size_t(tw);
+        std::uint32_t *out = c.out.data() + size_t(y) * size_t(w);
+        for (int tx = 0; tx < tw;) {
+            if (!live[tx]) {
+                ++tx;
+                continue;
+            }
+            int te = tx;
+            while (te < tw && live[te]) ++te;
+            const int xa = tx * kT, xb = std::min(w, te * kT);
+            if (color)
+                filter_color_span(ring, y, xa, xb, flick, out + xa);
+            else
+                filter_bw_span(ring, y, xa, xb, frame, flick, out + xa);
+            tx = te;
+        }
+    }
+}
+
+// Write the finished frame: filtered tiles from the output buffer, and the empty screen
+// everywhere else (colour: a template; B&W: just grain on the lift).
+void finish_rows(std::uint8_t *dst, int stride, int y0, int y1, DisplayMode mode, int frame, float flick)
+{
+    const CrtCache &c = g_cache;
+    const int w = c.w, tw = c.tiles_x;
+    for (int y = y0; y < y1; ++y) {
+        std::uint32_t *d = reinterpret_cast<std::uint32_t *>(dst + size_t(y) * size_t(stride));
+        const std::uint32_t *filtered = c.out.data() + size_t(y) * size_t(w);
+        const std::uint8_t *live = c.live.data() + size_t(y / kT) * size_t(tw);
+        const size_t row = size_t(y) * size_t(w);
+        const std::uint32_t n0 = grain_row_const(y, frame);
+        for (int tx = 0; tx < tw;) {
+            int te = tx;
+            const bool is_live = live[tx] != 0;
+            while (te < tw && (live[te] != 0) == is_live) ++te;
+            const int xa = tx * kT, xb = std::min(w, te * kT);
+            if (is_live) {
+                std::memcpy(d + xa, filtered + xa, size_t(xb - xa) * 4);
+            } else if (mode == DisplayMode::CrtColor) {
+                std::memcpy(d + xa, c.empty_color.data() + row + size_t(xa), size_t(xb - xa) * 4);
+            } else {
+                const float *sc = c.bw_scale.data() + row, *bs = c.bw_base.data() + row;
+                const std::uint32_t *xh = c.xhash.data();
+                int x = xa;
+#if defined(__SSE2__)
+                {
+                    const __m128i vn0 = _mm_set1_epi32(int(n0));
+                    const __m128 half = _mm_set1_ps(0.5f), k = _mm_set1_ps(0.05f * flick);
+                    for (; x + 4 <= xb; x += 4) {
+                        const __m128 v = _mm_add_ps(_mm_mul_ps(_mm_mul_ps(_mm_sub_ps(grain4(xh + x, vn0), half), k), _mm_loadu_ps(sc + x)), _mm_loadu_ps(bs + x));
+                        const __m128i e = byte4(v);
+                        const __m128i px = _mm_or_si128(_mm_set1_epi32(int(0xFF000000u)), _mm_or_si128(_mm_slli_epi32(e, 16), _mm_or_si128(_mm_slli_epi32(e, 8), e)));
+                        _mm_storeu_si128(reinterpret_cast<__m128i *>(d + x), px);
+                    }
+                }
+#endif
+                for (; x < xb; ++x) {
+                    const float v = (grain_at(xh[x], n0) - 0.5f) * 0.05f * flick * sc[x] + bs[x];
+                    const std::uint32_t e = to_byte(v);
+                    d[x] = 0xFF000000u | (e << 16) | (e << 8) | e;
+                }
+            }
+            tx = te;
         }
     }
 }
@@ -775,23 +894,23 @@ void crt_apply(std::uint8_t *data, int stride, int width, int height, DisplayMod
 {
     if (!data || width < 2 || height < 2 || stride < width * 4) return;
     if (mode == DisplayMode::Vector) return;
-    ensure_cache(width, height);
-    mark_live_tiles(data, stride, width, height);
-    // Warp first, while `data` still holds the vector frame. The empty-template
-    // fill then overwrites the source; the second pass reads only `g_cache.warped`.
-    parallel_rows(height, [&](int y0, int y1) { warp_rows(data, stride, y0, y1); });
+    Pool &p = pool();
+    const bool color = mode == DisplayMode::CrtColor;
+    ensure_cache(width, height, p.size(), color ? 3 : 1);
+    if (color)
+        ensure_color_tables();
+    else
+        ensure_bw_tables();
+    CrtCache &c = g_cache;
     const int wrapped = frame - 4096 * (frame / 4096);
-    if (mode == DisplayMode::CrtColor) {
-        fill_empty_color(data, stride, width, height);
-        const float flick = flicker ? 1.0f + (lv_hash(float(wrapped) * 0.37f) - 0.5f) * 0.045f : 1.0f;
-        parallel_rows(height, [&](int y0, int y1) { filter_color_rows(data, stride, y0, y1, flick); });
-    } else {
-        const float flick = flicker ? 1.0f + (lv_hash(float(wrapped) * 0.37f) - 0.5f) * 0.10f : 1.0f;
-        parallel_rows(height, [&](int y0, int y1) {
-            fill_empty_bw_rows(data, stride, y0, y1, width, wrapped, flick);
-            filter_bw_rows(data, stride, y0, y1, wrapped, flick);
-        });
-    }
+    const float flick = flicker ? 1.0f + (lv_hash(float(wrapped) * 0.37f) - 0.5f) * (color ? 0.045f : 0.10f) : 1.0f;
+
+    const int occ_tasks = (c.tiles_y + 3) / 4;
+    p.run(occ_tasks, [&](int t, int) { occupancy_rows(data, stride, t * 4, std::min(c.tiles_y, t * 4 + 4)); });
+    classify_tiles();
+    const int bands = (height + kBand - 1) / kBand;
+    p.run(bands, [&](int b, int worker) { filter_band(c.scratch[size_t(worker)], data, stride, b * kBand, std::min(height, (b + 1) * kBand), mode, wrapped, flick); });
+    p.run(bands, [&](int b, int) { finish_rows(data, stride, b * kBand, std::min(height, (b + 1) * kBand), mode, wrapped, flick); });
 }
 
 }  // namespace space
