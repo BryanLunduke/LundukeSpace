@@ -44,7 +44,7 @@
 		"id"		"0"
 		"mode"		"four_buttons"
 		"name"		""
-		"description"		"Face buttons: A fire / confirm, B shield / back, X fire, Y unused"
+		"description"		"Face buttons: A fire / confirm, B shield / back, X fire, Y cycle display"
 		"inputs"
 		{
 			"button_a"

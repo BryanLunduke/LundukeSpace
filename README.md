@@ -27,9 +27,15 @@ and a full shield. Each wave adds enemies and speed. An extra ship every
 | Shield | Down, S, Shift | B, L2, LB |
 | Pause | Esc, P | Menu (Start) |
 | Sound on/off | M | Title menu |
+| Display (Vector / CRT Color TV / CRT B&W TV) | C | Y, or the title menu |
 | Fullscreen | F11 | |
 
-Sound is a few synthesized beeps and starts **off**.
+Sound is a few synthesized beeps and starts **off**. The picture is clean
+vector by default. Optional CRT Color TV and CRT B&W TV filters are a
+full-screen post-process (the same approach and parameters as Lunduke
+Video's CRT shaders), applied to the already-drawn vector frame. No image
+assets are added, so the 100% vector rule still holds. The choice is saved
+with the other settings.
 
 ## Build
 

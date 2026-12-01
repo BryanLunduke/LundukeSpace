@@ -416,7 +416,7 @@ void title(cairo_t *cr, int wpx, int hpx, const App &app, const DrawOptions &opt
     const auto &items = app.title_items();
     double y = 410;
     for (size_t i = 0; i < items.size(); ++i) {
-        menu_row(L, v, App::item_label(items[i], app.sound_on()), v.w * 0.5, y, 24, int(i) == app.menu_index(), opt.time);
+        menu_row(L, v, App::item_label(items[i], app.sound_on(), app.display()), v.w * 0.5, y, 24, int(i) == app.menu_index(), opt.time);
         y += 48;
     }
     gallery(L, v, std::max(60.0, v.w * 0.5 - 520), 380, opt.time);
@@ -483,6 +483,7 @@ void controls_screen(cairo_t *cr, int wpx, int hpx, const App &app, const DrawOp
         {"SHIELD", "DOWN / S / SHIFT", "B / L2 / LB"},
         {"PAUSE", "ESC / P", "MENU (START)"},
         {"SOUND", "M", "TITLE MENU"},
+        {"DISPLAY", "C", "Y"},
         {"FULLSCREEN", "F11", "-"},
     };
     const double cx = v.w * 0.5;
@@ -579,6 +580,16 @@ void draw_app(cairo_t *cr, int wpx, int hpx, const App &app, const DrawOptions &
     }
     overlay_text(cr, wpx, hpx, app, opt);
     cairo_restore(cr);
+    if (app.display() != DisplayMode::Vector) {
+        cairo_surface_t *s = cairo_get_target(cr);
+        if (cairo_surface_get_type(s) == CAIRO_SURFACE_TYPE_IMAGE &&
+            cairo_image_surface_get_format(s) == CAIRO_FORMAT_ARGB32) {
+            cairo_surface_flush(s);
+            crt_apply(cairo_image_surface_get_data(s), cairo_image_surface_get_stride(s),
+                      cairo_image_surface_get_width(s), cairo_image_surface_get_height(s), app.display(), opt.frame);
+            cairo_surface_mark_dirty(s);
+        }
+    }
 }
 
 void draw_icon(cairo_t *cr, int size)

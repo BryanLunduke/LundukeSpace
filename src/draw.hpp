@@ -17,6 +17,7 @@ namespace space {
 struct DrawOptions {
     bool glow = true;
     double time = 0.0;  // seconds, for blinking and spinning title art
+    int frame = 0;      // presented-frame index for the CRT flicker / grain
 };
 
 void draw_app(cairo_t *cr, int width_px, int height_px, const App &app, const DrawOptions &opt);

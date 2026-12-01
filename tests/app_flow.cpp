@@ -39,7 +39,7 @@ TEST(sound_starts_off_and_toggles)
     CHECK(!app.sound_on());
     Pad down;
     down.down = true;
-    for (int i = 0; i < 3; ++i) app.tick(down);
+    for (int i = 0; i < 4; ++i) app.tick(down);
     CHECK(app.title_items()[size_t(app.menu_index())] == TitleItem::Sound);
     app.tick(press_confirm());
     CHECK(app.sound_on());
@@ -152,12 +152,14 @@ TEST(scores_and_settings_persist)
         App app(dir.string(), 1.6);
         CHECK(app.scores().entries().size() == HighScores::kSize);  // defaults on first run
         app.toggle_sound();
+        app.set_display(DisplayMode::CrtColor);
         app.scores_mut().insert({"PER", 77777, 4});
         app.scores_mut().save((dir / "highscores.txt").string());
     }
     {
         App app(dir.string(), 1.6);
         CHECK(app.sound_on());
+        CHECK(app.display() == DisplayMode::CrtColor);
         CHECK(app.scores().best() == 77777);
     }
     fs::remove_all(dir);

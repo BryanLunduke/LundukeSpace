@@ -116,6 +116,7 @@ struct Controls {
             if (k == SDLK_ESCAPE || k == SDLK_P) edges.pause = true;
             if (!e.key.repeat && k == SDLK_F11) fullscreen_toggle = true;
             if (!e.key.repeat && k == SDLK_M && app.screen() != Screen::Entry) app.toggle_sound();
+            if (!e.key.repeat && k == SDLK_C && app.screen() != Screen::Entry) app.cycle_display();
             if (app.screen() == Screen::Entry && ((k >= SDLK_A && k <= SDLK_Z) || (k >= SDLK_0 && k <= SDLK_9))) {
                 // In initials entry the letter keys type; W/A/S/D do not move.
                 edges.typed = char(k >= SDLK_A && k <= SDLK_Z ? 'A' + (k - SDLK_A) : '0' + (k - SDLK_0));
@@ -145,6 +146,9 @@ struct Controls {
             case SDL_GAMEPAD_BUTTON_EAST:
             case SDL_GAMEPAD_BUTTON_BACK: edges.back = true; break;
             case SDL_GAMEPAD_BUTTON_START: edges.pause = true; if (app.screen() != Screen::Play) edges.confirm = true; break;
+            case SDL_GAMEPAD_BUTTON_NORTH:
+                if (app.screen() != Screen::Entry) app.cycle_display();
+                break;
             default: break;
             }
             break;
@@ -390,6 +394,7 @@ int main(int argc, char **argv)
         cairo_t *cr = cairo_create(surf);
         DrawOptions opt;
         opt.time = clock;
+        opt.frame = int(clock / kStep + 0.5);
         draw_app(cr, pw, ph, app, opt);
         cairo_destroy(cr);
         cairo_surface_flush(surf);

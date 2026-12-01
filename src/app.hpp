@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "crt.hpp"
 #include "game.hpp"
 #include "highscores.hpp"
 
@@ -28,7 +29,7 @@ struct Pad {
     Input game;
 };
 
-enum class TitleItem { Play, Scores, Controls, Sound, Quit };
+enum class TitleItem { Play, Scores, Controls, Display, Sound, Quit };
 
 class App {
 public:
@@ -39,6 +40,8 @@ public:
     void set_aspect(double aspect);
     void focus_lost();
     void toggle_sound();
+    void set_display(DisplayMode mode);
+    void cycle_display(int dir = 1);
 
     Screen screen() const { return screen_; }
     double screen_time() const { return screen_t_; }
@@ -51,6 +54,7 @@ public:
     int menu_index() const { return menu_; }
     int pause_index() const { return pause_menu_; }
     bool sound_on() const { return sound_; }
+    DisplayMode display() const { return display_; }
     bool quit_requested() const { return quit_; }
     const std::string &initials() const { return initials_; }
     int entry_pos() const { return entry_pos_; }
@@ -62,7 +66,7 @@ public:
 
     void start_game();
     static double world_width_for(double aspect);
-    static const char *item_label(TitleItem it, bool sound_on);
+    static const char *item_label(TitleItem it, bool sound_on, DisplayMode display);
 
 private:
     void go(Screen s);
@@ -83,6 +87,7 @@ private:
     int menu_ = 0;
     int pause_menu_ = 0;
     bool sound_ = false;
+    DisplayMode display_ = DisplayMode::Vector;
     bool quit_ = false;
     std::string initials_ = "AAA";
     int entry_pos_ = 0;

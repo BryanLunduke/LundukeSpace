@@ -34,12 +34,19 @@ double App::world_width_for(double aspect)
     return kWorldH * aspect;
 }
 
-const char *App::item_label(TitleItem it, bool sound_on)
+const char *App::item_label(TitleItem it, bool sound_on, DisplayMode display)
 {
     switch (it) {
     case TitleItem::Play: return "PLAY";
     case TitleItem::Scores: return "HIGH SCORES";
     case TitleItem::Controls: return "CONTROLS";
+    case TitleItem::Display:
+        switch (display) {
+        case DisplayMode::Vector: return "DISPLAY: VECTOR";
+        case DisplayMode::CrtColor: return "DISPLAY: CRT COLOR TV";
+        case DisplayMode::CrtBw: return "DISPLAY: CRT B&W TV";
+        }
+        return "DISPLAY: VECTOR";
     case TitleItem::Sound: return sound_on ? "SOUND: ON" : "SOUND: OFF";
     case TitleItem::Quit: return "QUIT";
     }
@@ -48,7 +55,7 @@ const char *App::item_label(TitleItem it, bool sound_on)
 
 App::App(std::string data_dir, double aspect, bool show_quit) : dir_(std::move(data_dir)), world_w_(world_width_for(aspect))
 {
-    items_ = {TitleItem::Play, TitleItem::Scores, TitleItem::Controls, TitleItem::Sound};
+    items_ = {TitleItem::Play, TitleItem::Scores, TitleItem::Controls, TitleItem::Display, TitleItem::Sound};
     if (show_quit) items_.push_back(TitleItem::Quit);
     scores_ = HighScores::defaults();
     if (!dir_.empty()) {
@@ -63,10 +70,10 @@ App::App(std::string data_dir, double aspect, bool show_quit) : dir_(std::move(d
 void App::load_settings()
 {
     std::ifstream f(dir_ + "/settings.txt");
-    std::string key;
-    int value = 0;
+    std::string key, value;
     while (f >> key >> value) {
-        if (key == "sound") sound_ = value != 0;
+        if (key == "sound") sound_ = (value != "0" && value != "off" && value != "false");
+        else if (key == "display") display_ = parse_display(value);
     }
 }
 
@@ -75,6 +82,7 @@ void App::save_settings() const
     if (dir_.empty()) return;
     std::ofstream f(dir_ + "/settings.txt", std::ios::trunc);
     f << "sound " << (sound_ ? 1 : 0) << "\n";
+    f << "display " << display_id(display_) << "\n";
 }
 
 void App::set_aspect(double aspect)
@@ -87,6 +95,18 @@ void App::set_aspect(double aspect)
 void App::toggle_sound()
 {
     sound_ = !sound_;
+    save_settings();
+}
+
+void App::set_display(DisplayMode mode)
+{
+    display_ = mode;
+    save_settings();
+}
+
+void App::cycle_display(int dir)
+{
+    display_ = cycle_display_mode(display_, dir);
     save_settings();
 }
 
@@ -144,11 +164,14 @@ void App::tick(const Pad &pad)
             case TitleItem::Play: start_game(); break;
             case TitleItem::Scores: last_rank_ = -1; go(Screen::Scores); break;
             case TitleItem::Controls: go(Screen::Controls); break;
+            case TitleItem::Display: cycle_display(1); break;
             case TitleItem::Sound: toggle_sound(); break;
             case TitleItem::Quit: quit_ = true; break;
             }
         } else if ((pad.left || pad.right) && items_[size_t(menu_)] == TitleItem::Sound) {
             toggle_sound();
+        } else if ((pad.left || pad.right) && items_[size_t(menu_)] == TitleItem::Display) {
+            cycle_display(pad.right ? 1 : -1);
         } else if (idle_ > kTitleIdle) {
             last_rank_ = -1;
             go(Screen::Scores);

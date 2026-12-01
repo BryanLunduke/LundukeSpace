@@ -1,6 +1,6 @@
 # Unit tests for the game rules and drawing, plus the built game's own
 # smoke and UI self-tests (the same modes the windows-smoke CI job runs).
-foreach t : ['wrap_collide', 'split_score', 'waves', 'highscores', 'vector_art', 'app_flow', 'render', 'synth']
+foreach t : ['wrap_collide', 'split_score', 'waves', 'highscores', 'vector_art', 'app_flow', 'render', 'synth', 'crt']
   exe = executable(t, t + '.cpp', dependencies: [lunduke_space_core_dep])
   test(t, exe, timeout: 120)
 endforeach

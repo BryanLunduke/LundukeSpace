@@ -25,6 +25,7 @@ Each physical control sends the same Xbox control; the meaning comes from
 | A, X | Fire | Confirm (A) |
 | B, L2, LB, D-pad down | Shield | Back (B) |
 | Menu (Start) | Pause | Confirm |
+| Y | Cycle display (Vector / CRT Color TV / CRT B&W TV) | Cycle display |
 | View (Back) | | Back |
 | Deck right trackpad | Mouse pointer (unused) | |
 | Deck left trackpad click | D-pad | D-pad |
