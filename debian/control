@@ -12,5 +12,5 @@ Depends: ${shlibs:Depends}, ${misc:Depends}
 Description: Lunduke Space, a one-player vector space shooter for LCOS
  Arcade space shooter drawn entirely in glowing vector lines. Rotate,
  thrust and fire through waves of tumbling wireframe enemies that split
- apart. Solo or linked-pair play for one player, local high scores,
- keyboard and gamepad. GPL-3.0-or-later; see /usr/share/doc/lunduke-space.
+ apart. One player, a local high-score table, keyboard and
+ gamepad. GPL-3.0-or-later; see /usr/share/doc/lunduke-space.

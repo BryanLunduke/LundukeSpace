@@ -1,8 +1,9 @@
-// Windows resources for Lunduke Space: manifest and version info.
-// No .ico: the game has no raster art. The window icon is drawn from the
-// vector ship model at start-up.
+// Windows resources for Lunduke Space: icon, manifest and version info.
+// The .ico is generated from the vector ship model by tools/make-icon;
+// it is the only raster file in the tree.
 #include <windows.h>
 
+1 ICON "lunduke-space.ico"
 CREATEPROCESS_MANIFEST_RESOURCE_ID RT_MANIFEST "lunduke-space.manifest"
 
 VS_VERSION_INFO VERSIONINFO

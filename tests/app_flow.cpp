@@ -18,18 +18,19 @@ TEST(title_menu_wraps_and_starts)
 {
     App app("", 1.6);
     CHECK(app.screen() == Screen::Title);
+    CHECK(app.title_items()[size_t(app.menu_index())] == TitleItem::Play);
     Pad up;
     up.up = true;
     app.tick(up);
     CHECK(app.menu_index() == int(app.title_items().size()) - 1);
+    CHECK(app.title_items()[size_t(app.menu_index())] == TitleItem::Quit);
     Pad down;
     down.down = true;
     app.tick(down);
-    app.tick(down);
-    CHECK(app.title_items()[size_t(app.menu_index())] == TitleItem::Linked);
+    CHECK(app.title_items()[size_t(app.menu_index())] == TitleItem::Play);
     app.tick(press_confirm());
     CHECK(app.screen() == Screen::Play);
-    CHECK(app.game() && app.game()->mode() == Mode::Linked);
+    CHECK(app.game() != nullptr);
 }
 
 TEST(sound_starts_off_and_toggles)
@@ -38,7 +39,7 @@ TEST(sound_starts_off_and_toggles)
     CHECK(!app.sound_on());
     Pad down;
     down.down = true;
-    for (int i = 0; i < 4; ++i) app.tick(down);
+    for (int i = 0; i < 3; ++i) app.tick(down);
     CHECK(app.title_items()[size_t(app.menu_index())] == TitleItem::Sound);
     app.tick(press_confirm());
     CHECK(app.sound_on());
@@ -51,7 +52,7 @@ TEST(sound_starts_off_and_toggles)
 TEST(pause_resume_restart_quit)
 {
     App app("", 1.6);
-    app.start_game(Mode::Solo);
+    app.start_game();
     for (int i = 0; i < 30; ++i) app.tick(Pad{});
     Pad pause;
     pause.pause = true;
@@ -76,7 +77,7 @@ TEST(pause_resume_restart_quit)
 TEST(game_over_to_initials_to_table)
 {
     App app("", 1.6);  // in-memory: an empty table
-    app.start_game(Mode::Solo);
+    app.start_game();
     Game *g = app.game_mut();
     for (int i = 0; i < 130; ++i) app.tick(Pad{});
     g->add_score(4321);
@@ -111,7 +112,7 @@ TEST(low_score_skips_entry)
 {
     App app("", 1.6);
     app.scores_mut() = HighScores::defaults();
-    app.start_game(Mode::Solo);
+    app.start_game();
     Game *g = app.game_mut();
     for (int life = 0; life < kStartLives; ++life) {
         int guard = 0;
@@ -151,7 +152,7 @@ TEST(scores_and_settings_persist)
         App app(dir.string(), 1.6);
         CHECK(app.scores().entries().size() == HighScores::kSize);  // defaults on first run
         app.toggle_sound();
-        app.scores_mut().insert({"PER", 77777, 4, 'S'});
+        app.scores_mut().insert({"PER", 77777, 4});
         app.scores_mut().save((dir / "highscores.txt").string());
     }
     {
@@ -168,7 +169,7 @@ TEST(world_width_follows_aspect)
     CHECK_NEAR(App::world_width_for(1.6), 1440, 1e-6);
     CHECK_NEAR(App::world_width_for(4.0), 900 * 2.4, 1e-6);
     App app("", 1.6);
-    app.start_game(Mode::Solo);
+    app.start_game();
     app.set_aspect(16.0 / 9.0);
     CHECK_NEAR(app.game()->world_w(), 1600, 1e-6);
 }

@@ -40,19 +40,19 @@ TEST(difficulty_never_eases)
 
 TEST(wave_intro_then_spawn_away_from_ship)
 {
-    Game g(1440, 900, Mode::Solo, 3);
+    Game g(1440, 900, 3);
     CHECK(g.phase() == Phase::WaveIntro);
     CHECK(g.wave() == 1);
     CHECK(g.enemies().empty());
     for (int i = 0; i < 121; ++i) g.step(Input{});
     CHECK(g.phase() == Phase::Playing);
     CHECK(g.enemies_left() == 4);
-    for (const auto &e : g.enemies()) CHECK(torus_distance(e.pos, g.ship(0).pos, 1440, 900) > 250);
+    for (const auto &e : g.enemies()) CHECK(torus_distance(e.pos, g.ship().pos, 1440, 900) > 250);
 }
 
 TEST(clearing_a_wave_starts_the_next)
 {
-    Game g(1440, 900, Mode::Solo, 4);
+    Game g(1440, 900, 4);
     for (int i = 0; i < 121; ++i) g.step(Input{});
     while (g.enemies_left() > 0) {
         for (size_t i = 0; i < g.enemies().size(); ++i) {
@@ -74,7 +74,7 @@ TEST(clearing_a_wave_starts_the_next)
 TEST(later_waves_move_faster)
 {
     auto mean_speed = [](int wave) {
-        Game g(1440, 900, Mode::Solo, 77);
+        Game g(1440, 900, 77);
         g.start_wave(wave);
         for (int i = 0; i < 121; ++i) g.step(Input{});
         double s = 0;
@@ -94,7 +94,7 @@ TEST(autopilot_survives_and_scores)
 {
     // The attract demo pilot should make progress; it also exercises a long
     // deterministic run through several waves with every enemy type.
-    Game g(1600, 900, Mode::Solo, 1234);
+    Game g(1600, 900, 1234);
     double t = 0;
     for (int i = 0; i < 60 * 120 && g.phase() != Phase::GameOver; ++i) {
         g.step(autopilot(g, t));
@@ -106,7 +106,7 @@ TEST(autopilot_survives_and_scores)
 
 TEST(deterministic_with_seed)
 {
-    Game a(1440, 900, Mode::Solo, 99), b(1440, 900, Mode::Solo, 99);
+    Game a(1440, 900, 99), b(1440, 900, 99);
     double t = 0;
     for (int i = 0; i < 2000; ++i) {
         a.step(autopilot(a, t));
@@ -119,7 +119,7 @@ TEST(deterministic_with_seed)
 
 TEST(resize_keeps_things_inside)
 {
-    Game g(1440, 900, Mode::Solo, 5);
+    Game g(1440, 900, 5);
     for (int i = 0; i < 200; ++i) g.step(Input{});
     g.resize(1600, 900);
     for (const auto &e : g.enemies()) CHECK(e.pos.x >= 0 && e.pos.x < 1600);

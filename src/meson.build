@@ -23,7 +23,7 @@ if host_machine.system() == 'windows'
   windows = import('windows')
   lunduke_space_src += windows.compile_resources(
     '../data/windows/lunduke-space.rc',
-    depend_files: files('../data/windows/lunduke-space.manifest'),
+    depend_files: files('../data/windows/lunduke-space.ico', '../data/windows/lunduke-space.manifest'),
   )
   # The bundled MSYS2 DLLs come from a newer GCC than the cross compiler;
   # keep this exe's own C++ runtime static so the two never mix (as City 2).

@@ -171,17 +171,6 @@ Model make_kestrel()
     return m;
 }
 
-// Partner: the red linked ship, a forked hull.
-Model make_partner()
-{
-    Model m;
-    const int p0 = vert(m, 1.15, 0.22, 0), p1 = vert(m, -0.8, 0.7, 0), p2 = vert(m, -0.5, 0, 0), p3 = vert(m, -0.8, -0.7, 0),
-              p4 = vert(m, 1.15, -0.22, 0), p5 = vert(m, 0.35, 0, 0);
-    const int pts[6] = {p0, p1, p2, p3, p4, p5};
-    for (int i = 0; i < 6; ++i) m.edges.push_back({pts[i], pts[(i + 1) % 6], kRed});
-    return m;
-}
-
 Model make_life_icon()
 {
     Model m;
@@ -215,10 +204,9 @@ const Model &enemy_model(Kind k)
 
 const Model &ship_model(ShipModel which)
 {
-    static const Model k = make_kestrel(), p = make_partner(), l = make_life_icon();
+    static const Model k = make_kestrel(), l = make_life_icon();
     switch (which) {
     case ShipModel::Kestrel: return k;
-    case ShipModel::Partner: return p;
     case ShipModel::LifeIcon: return l;
     }
     return k;

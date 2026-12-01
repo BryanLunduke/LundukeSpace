@@ -231,19 +231,13 @@ std::string score_text(long s)
 
 void hud(Lines &L, const View &v, const Game &g, double t)
 {
-    const bool linked = g.mode() == Mode::Linked;
-    text_center(L, v, linked ? "COMBINED SCORE" : "SCORE", v.w * 0.5, 18, 16, kYellow);
+    text_center(L, v, "SCORE", v.w * 0.5, 18, 16, kYellow);
     text_center(L, v, score_text(g.score()), v.w * 0.5, 44, 40, kYellow);
-    // Lives: one icon per ship left; linked play shows a green and red pair.
     const int lives = g.lives();
     double x = 34;
     for (int i = 0; i < lives; ++i) {
         model(L, v, ship_model(ShipModel::LifeIcon), 0, 0, 0, 11, x, 36, 1.0, kGreen);
         x += 26;
-        if (linked) {
-            model(L, v, ship_model(ShipModel::LifeIcon), 0, 0, kPi, 11, x, 36, 1.0, kRed);
-            x += 34;
-        }
     }
     // Shield gauge.
     text(L, v, "SHIELD", 22, 62, 11, kCyan, 0.85);
@@ -337,27 +331,8 @@ void draw_game(cairo_t *cr, int wpx, int hpx, const Game &g, const DrawOptions &
         });
     }
     const bool blink = g.invulnerable() > 0;
-    if (g.mode() == Mode::Linked) {
-        const Ship &a = g.ship(0), &b = g.ship(1);
-        if (a.alive && b.alive && !(blink && std::fmod(opt.time, 0.2) < 0.08)) {
-            const Vec2 d = torus_delta(a.pos, b.pos, g.world_w(), g.world_h());
-            const Vec2 dir = d * (1.0 / std::max(1.0, length(d)));
-            const Vec2 p0 = a.pos + dir * 12.0, p1 = a.pos + d - dir * 12.0;
-            wrapped(v, a.pos.x, a.pos.y, kTetherLength + 20, [&](double x, double y) {
-                const double ox = x - a.pos.x, oy = y - a.pos.y;
-                L.add(v.X(p0.x + ox), v.Y(p0.y + oy), v.X(p1.x + ox), v.Y(p1.y + oy), kWhite, 0.55);
-            });
-        }
-        ship(L, v, a, ShipModel::Kestrel, opt.time, blink);
-        ship(L, v, b, ShipModel::Partner, opt.time, blink);
-        if (g.shield_on()) {
-            shield_ring(L, v, a.pos, opt.time, g.shield());
-            shield_ring(L, v, b.pos, opt.time, g.shield());
-        }
-    } else {
-        ship(L, v, g.ship(0), ShipModel::Kestrel, opt.time, blink);
-        if (g.shield_on()) shield_ring(L, v, g.ship(0).pos, opt.time, g.shield());
-    }
+    ship(L, v, g.ship(), ShipModel::Kestrel, opt.time, blink);
+    if (g.shield_on()) shield_ring(L, v, g.ship().pos, opt.time, g.shield());
     L.flush(cr, v.unit, opt.glow);
     if (show_hud) {
         hud(L, v, g, opt.time);
@@ -453,10 +428,8 @@ void title(cairo_t *cr, int wpx, int hpx, const App &app, const DrawOptions &opt
         text_center(L, v, top.front().name, rx - 70, 418, 20, kYellow);
         text_center(L, v, score_text(top.front().score), rx - 70, 450, 20, kYellow);
     }
-    model(L, v, ship_model(ShipModel::Kestrel), 0, 0, opt.time * 0.8, 26, rx - 110, 560);
-    model(L, v, ship_model(ShipModel::Partner), 0, 0, opt.time * 0.8 + kPi, 26, rx - 30, 560);
-    L.add(v.X(rx - 110 + std::cos(opt.time * 0.8) * 0), v.Y(560), v.X(rx - 30), v.Y(560), kWhite, 0.4);
-    text_center(L, v, "KESTREL + PARTNER", rx - 70, 600, 11, kWhite, 0.7);
+    model(L, v, ship_model(ShipModel::Kestrel), 0, 0, opt.time * 0.8, 32, rx - 70, 560);
+    text_center(L, v, "KESTREL", rx - 70, 610, 11, kWhite, 0.7);
     text_center(L, v, "STICK / ARROWS  MOVE      A / ENTER  SELECT", v.w * 0.5, kWorldH - 74, 12, kWhite, 0.6);
     text_center(L, v, "(C) 2026 LUNDUKE SPACE  -  ONE PLAYER", v.w * 0.5, kWorldH - 44, 11, kBlue, 0.8);
     L.flush(cr, v.unit, opt.glow);
@@ -474,8 +447,7 @@ void scores_screen(cairo_t *cr, int wpx, int hpx, const App &app, const DrawOpti
     text(L, v, "RANK", cx - 330, y - 44, 13, kCyan, 0.8);
     text(L, v, "NAME", cx - 200, y - 44, 13, kCyan, 0.8);
     text(L, v, "SCORE", cx - 40, y - 44, 13, kCyan, 0.8);
-    text(L, v, "WAVE", cx + 150, y - 44, 13, kCyan, 0.8);
-    text(L, v, "MODE", cx + 250, y - 44, 13, kCyan, 0.8);
+    text(L, v, "WAVE", cx + 200, y - 44, 13, kCyan, 0.8);
     for (size_t i = 0; i < HighScores::kSize; ++i) {
         const bool fresh = int(i) == app.last_rank();
         const int col = fresh ? kYellow : (i == 0 ? kGreen : kWhite);
@@ -485,8 +457,7 @@ void scores_screen(cairo_t *cr, int wpx, int hpx, const App &app, const DrawOpti
             text(L, v, e[i].name, cx - 200, y, 22, col, a);
             const std::string s = score_text(e[i].score);
             text(L, v, s, cx + 90 - text_width(s, 22), y, 22, col, a);
-            text(L, v, score_text(e[i].wave), cx + 160, y, 22, col, a);
-            text(L, v, e[i].mode == 'L' ? "LINKED" : "SOLO", cx + 250, y, 16, e[i].mode == 'L' ? kRed : kGreen, a);
+            text(L, v, score_text(e[i].wave), cx + 210, y, 22, col, a);
         } else {
             text(L, v, "---", cx - 200, y, 22, kBlue, 0.6);
         }
@@ -524,7 +495,6 @@ void controls_screen(cairo_t *cr, int wpx, int hpx, const App &app, const DrawOp
         text(L, v, r.pad, cx + 170, y, 16, kWhite);
         y += 56;
     }
-    text_center(L, v, "LINKED: ONE PLAYER FLIES THE TETHERED PAIR. BOTH SHIPS FIRE.", cx, y + 20, 13, kRed);
     text_center(L, v, "PRESS FIRE", cx, kWorldH - 90, 18, kCyan, std::fmod(opt.time, 1.0) < 0.6 ? 1.0 : 0.3);
     L.flush(cr, v.unit, opt.glow);
 }

@@ -45,7 +45,7 @@ TEST(all_screens_draw_at_both_sizes)
         App app("", double(sz[0]) / sz[1]);
         const long title = paint(app, sz[0], sz[1]);
         CHECK(title > 2000);
-        app.start_game(Mode::Linked);
+        app.start_game();
         for (int i = 0; i < 200; ++i) {
             Pad p;
             p.game = autopilot(*app.game(), i * kStep);
@@ -64,7 +64,7 @@ TEST(black_field_mostly_empty)
 {
     // The look is lines on black: during play most of the screen stays dark.
     App app("", 1.6);
-    app.start_game(Mode::Solo);
+    app.start_game();
     for (int i = 0; i < 150; ++i) app.tick(Pad{});
     const long n = paint(app, 1280, 800);
     CHECK(n < 1280L * 800L / 4);

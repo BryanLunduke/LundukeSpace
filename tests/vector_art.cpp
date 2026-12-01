@@ -93,7 +93,7 @@ TEST(model_colours_match_the_look)
     CHECK((colours(enemy_model(Kind::Prism)) == std::set<int>{kGreen, kRed}));
     CHECK((colours(enemy_model(Kind::Crate)) == std::set<int>{kRed, kWhite}));
     CHECK(colours(ship_model(ShipModel::Kestrel)) == std::set<int>{kGreen});
-    CHECK(colours(ship_model(ShipModel::Partner)) == std::set<int>{kRed});
+    CHECK(colours(ship_model(ShipModel::LifeIcon)) == std::set<int>{kGreen});
 }
 
 TEST(projection_scales_and_moves)

@@ -28,7 +28,7 @@ struct Pad {
     Input game;
 };
 
-enum class TitleItem { Solo, Linked, Scores, Controls, Sound, Quit };
+enum class TitleItem { Play, Scores, Controls, Sound, Quit };
 
 class App {
 public:
@@ -55,13 +55,12 @@ public:
     const std::string &initials() const { return initials_; }
     int entry_pos() const { return entry_pos_; }
     int last_rank() const { return last_rank_; }
-    Mode last_mode() const { return mode_; }
     double world_w() const { return world_w_; }
     double extra_life_flash() const { return extra_flash_; }
     // Game events from the last tick (for the beeps).
     const std::vector<Event> &events() const { return events_; }
 
-    void start_game(Mode mode);
+    void start_game();
     static double world_width_for(double aspect);
     static const char *item_label(TitleItem it, bool sound_on);
 
@@ -85,7 +84,6 @@ private:
     int pause_menu_ = 0;
     bool sound_ = false;
     bool quit_ = false;
-    Mode mode_ = Mode::Solo;
     std::string initials_ = "AAA";
     int entry_pos_ = 0;
     int last_rank_ = -1;

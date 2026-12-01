@@ -42,54 +42,54 @@ TEST(swept_hit_catches_fast_bullet)
 
 TEST(ship_wraps_around_screen)
 {
-    Game g(1440, 900, Mode::Solo, 1);
+    Game g(1440, 900, 1);
     g.clear_enemies();
-    Ship &s = g.ship_mut(0);
+    Ship &s = g.ship_mut();
     s.pos = {1435, 450};
     s.vel = {300, 0};
     s.angle = 0;
     for (int i = 0; i < 10; ++i) g.step(Input{});
-    CHECK(g.ship(0).pos.x >= 0 && g.ship(0).pos.x < 100);
+    CHECK(g.ship().pos.x >= 0 && g.ship().pos.x < 100);
     s.pos = {700, 2};
     s.vel = {0, -300};
     for (int i = 0; i < 10; ++i) g.step(Input{});
-    CHECK(g.ship(0).pos.y > 800 && g.ship(0).pos.y < 900);
+    CHECK(g.ship().pos.y > 800 && g.ship().pos.y < 900);
 }
 
 TEST(thrust_inertia_and_drag)
 {
-    Game g(1440, 900, Mode::Solo, 2);
+    Game g(1440, 900, 2);
     g.clear_enemies();
     Input in;
     in.thrust = true;
     for (int i = 0; i < 30; ++i) g.step(in);
-    const double v1 = length(g.ship(0).vel);
+    const double v1 = length(g.ship().vel);
     CHECK(v1 > 100);
     // Coasting keeps most of the speed (inertia), but drag slowly bleeds it.
     for (int i = 0; i < 30; ++i) g.step(Input{});
-    const double v2 = length(g.ship(0).vel);
+    const double v2 = length(g.ship().vel);
     CHECK(v2 < v1 && v2 > v1 * 0.7);
     // Speed is capped.
     for (int i = 0; i < 600; ++i) g.step(in);
-    CHECK(length(g.ship(0).vel) <= 540.0 + 1e-6);
+    CHECK(length(g.ship().vel) <= 540.0 + 1e-6);
 }
 
 TEST(rotation)
 {
-    Game g(1440, 900, Mode::Solo, 3);
-    const double a0 = g.ship(0).angle;
+    Game g(1440, 900, 3);
+    const double a0 = g.ship().angle;
     Input in;
     in.turn = 1;
     for (int i = 0; i < 60; ++i) g.step(in);
-    CHECK_NEAR(g.ship(0).angle - a0, 4.6, 0.01);
+    CHECK_NEAR(g.ship().angle - a0, 4.6, 0.01);
 }
 
 TEST(bullet_hits_enemy)
 {
-    Game g(1440, 900, Mode::Solo, 4);
+    Game g(1440, 900, 4);
     g.set_phase(Phase::Playing);
     g.clear_enemies();
-    Ship &s = g.ship_mut(0);
+    Ship &s = g.ship_mut();
     s.pos = {200, 450};
     s.angle = 0;
     g.add_enemy(g.make_enemy(Kind::Cube, 1, {400, 450}, {0, 0}));
@@ -106,7 +106,7 @@ TEST(bullet_hits_enemy)
 
 TEST(bullet_limit_and_lifetime)
 {
-    Game g(1440, 900, Mode::Solo, 5);
+    Game g(1440, 900, 5);
     g.clear_enemies();
     Input fire;
     fire.fire = true;
@@ -128,37 +128,37 @@ TEST(bullet_limit_and_lifetime)
 
 TEST(enemy_contact_costs_a_ship)
 {
-    Game g(1440, 900, Mode::Solo, 6);
+    Game g(1440, 900, 6);
     g.set_phase(Phase::Playing);
     g.clear_enemies();
-    const Vec2 p = g.ship(0).pos;
+    const Vec2 p = g.ship().pos;
     g.add_enemy(g.make_enemy(Kind::Cube, 3, {p.x + 40, p.y}, {0, 0}));
     g.add_enemy(g.make_enemy(Kind::Cube, 3, {100, 100}, {0, 0}));
     g.step(Input{});
     CHECK(g.lives() == kStartLives - 1);
     CHECK(g.phase() == Phase::Dying);
-    CHECK(!g.ship(0).alive);
+    CHECK(!g.ship().alive);
 }
 
 TEST(shield_bounces_instead)
 {
-    Game g(1440, 900, Mode::Solo, 7);
+    Game g(1440, 900, 7);
     g.set_phase(Phase::Playing);
     g.clear_enemies();
-    const Vec2 p = g.ship(0).pos;
+    const Vec2 p = g.ship().pos;
     g.add_enemy(g.make_enemy(Kind::Cube, 3, {p.x + 50, p.y}, {-60, 0}));
     Input in;
     in.shield = true;
     g.step(in);
     CHECK(g.lives() == kStartLives);
-    CHECK(g.ship(0).alive);
+    CHECK(g.ship().alive);
     CHECK(g.enemies()[0].vel.x > 0);  // pushed away
     CHECK(g.shield() < 1.0);
 }
 
 TEST(invulnerable_after_respawn)
 {
-    Game g(1440, 900, Mode::Solo, 8);
+    Game g(1440, 900, 8);
     g.set_phase(Phase::Playing);
     g.clear_enemies();
     g.add_enemy(g.make_enemy(Kind::Cube, 3, {100, 100}, {0, 0}));
@@ -167,8 +167,8 @@ TEST(invulnerable_after_respawn)
     while (g.phase() != Phase::Playing && guard++ < 600) g.step(Input{});
     CHECK(g.phase() == Phase::Playing);
     CHECK(g.invulnerable() > 2.0);
-    CHECK(g.ship(0).alive);
-    const Vec2 p = g.ship(0).pos;
+    CHECK(g.ship().alive);
+    const Vec2 p = g.ship().pos;
     CHECK_NEAR(p.x, 720, 1e-6);
     g.add_enemy(g.make_enemy(Kind::Cube, 1, p, {0, 0}));
     g.step(Input{});
@@ -177,12 +177,12 @@ TEST(invulnerable_after_respawn)
 
 TEST(hostile_bullet_and_shield)
 {
-    Game g(1440, 900, Mode::Solo, 9);
+    Game g(1440, 900, 9);
     g.set_phase(Phase::Playing);
     g.clear_enemies();
     g.add_enemy(g.make_enemy(Kind::Cube, 3, {100, 100}, {0, 0}));
     // A Prism right next to the ship fires once its timer runs out.
-    const Vec2 p = g.ship(0).pos;
+    const Vec2 p = g.ship().pos;
     Enemy pr = g.make_enemy(Kind::Prism, 2, {p.x + 200, p.y}, {0, 0});
     pr.timer = 0.01;
     g.add_enemy(pr);
@@ -190,7 +190,7 @@ TEST(hostile_bullet_and_shield)
     in.shield = true;
     for (int i = 0; i < 70; ++i) g.step(in);
     CHECK(g.lives() == kStartLives);
-    Game g2(1440, 900, Mode::Solo, 9);
+    Game g2(1440, 900, 9);
     g2.set_phase(Phase::Playing);
     g2.clear_enemies();
     g2.add_enemy(g2.make_enemy(Kind::Cube, 3, {100, 100}, {0, 0}));
@@ -199,40 +199,6 @@ TEST(hostile_bullet_and_shield)
     g2.add_enemy(pr2);
     for (int i = 0; i < 70; ++i) g2.step(Input{});
     CHECK(g2.lives() == kStartLives - 1);
-}
-
-TEST(linked_pair_geometry)
-{
-    Game g(1440, 900, Mode::Linked, 10);
-    g.clear_enemies();
-    CHECK(g.ship_count() == 2);
-    CHECK_NEAR(torus_distance(g.ship(0).pos, g.ship(1).pos, 1440, 900), kTetherLength, 1e-6);
-    Input in;
-    in.turn = 1;
-    in.thrust = true;
-    for (int i = 0; i < 200; ++i) g.step(in);
-    CHECK_NEAR(torus_distance(g.ship(0).pos, g.ship(1).pos, 1440, 900), kTetherLength, 1e-6);
-    // Ships face away from each other.
-    CHECK_NEAR(std::cos(g.ship(0).angle - g.ship(1).angle), -1.0, 1e-9);
-    Input fire;
-    fire.fire = true;
-    g.step(fire);
-    int own0 = 0, own1 = 0;
-    for (const auto &b : g.bullets()) (b.owner == 0 ? own0 : own1)++;
-    CHECK(own0 == 1 && own1 == 1);
-}
-
-TEST(linked_either_ship_hit_loses_pair)
-{
-    Game g(1440, 900, Mode::Linked, 11);
-    g.set_phase(Phase::Playing);
-    g.clear_enemies();
-    const Vec2 red = g.ship(1).pos;
-    g.add_enemy(g.make_enemy(Kind::Cube, 1, red, {0, 0}));
-    g.add_enemy(g.make_enemy(Kind::Cube, 3, {100, 100}, {0, 0}));
-    g.step(Input{});
-    CHECK(g.lives() == kStartLives - 1);
-    CHECK(!g.ship(0).alive && !g.ship(1).alive);
 }
 
 TEST_MAIN()

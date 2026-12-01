@@ -9,15 +9,12 @@
 
 #include "vec.hpp"
 
-#include <array>
 #include <vector>
 
 namespace space {
 
 inline constexpr double kStep = 1.0 / 60.0;  // fixed logic step, seconds
 inline constexpr double kWorldH = 900.0;      // world height; width follows the screen
-
-enum class Mode { Solo, Linked };
 
 // Enemy names are Lunduke Space's own.
 enum class Kind { Cube, Frame, Spiker, Shard, Hex, Dart, Gyro, Prism, Crate };
@@ -71,7 +68,7 @@ struct Bullet {
     Vec2 vel;
     double life = 0.0;
     bool hostile = false;
-    int owner = 0;  // ship index for player shots
+    int owner = 0;  // reserved; player shots are 0
 };
 
 // A line fragment left behind by an explosion.
@@ -111,13 +108,12 @@ int kind_color(Kind k);
 inline constexpr int kStartLives = 3;
 inline constexpr int kMaxLives = 9;
 inline constexpr long kExtraLifeEvery = 10000;
-inline constexpr int kMaxPlayerBullets = 5;  // per ship
+inline constexpr int kMaxPlayerBullets = 5;
 inline constexpr double kShipRadius = 14.0;
-inline constexpr double kTetherLength = 96.0;
 
 class Game {
 public:
-    Game(double world_w, double world_h, Mode mode, uint64_t seed);
+    Game(double world_w, double world_h, uint64_t seed);
 
     void step(const Input &in);  // one kStep
 
@@ -135,7 +131,6 @@ public:
     void lose_ship();
 
     // State.
-    Mode mode() const { return mode_; }
     Phase phase() const { return phase_; }
     double phase_time() const { return phase_t_; }
     long score() const { return score_; }
@@ -146,11 +141,8 @@ public:
     double invulnerable() const { return invuln_; }
     double world_w() const { return w_; }
     double world_h() const { return h_; }
-    int ship_count() const { return mode_ == Mode::Linked ? 2 : 1; }
-    const Ship &ship(int i) const { return ships_[size_t(i)]; }
-    Ship &ship_mut(int i) { return ships_[size_t(i)]; }
-    Vec2 pair_center() const { return pair_pos_; }
-    double pair_angle() const { return pair_angle_; }
+    const Ship &ship() const { return ship_; }
+    Ship &ship_mut() { return ship_; }
     const std::vector<Enemy> &enemies() const { return enemies_; }
     const std::vector<Bullet> &bullets() const { return bullets_; }
     const std::vector<Shard> &shards() const { return shards_; }
@@ -170,13 +162,11 @@ private:
     void collide();
     void burst(Vec2 at, Vec2 vel, int color, int count, double size, double speed = 1.0);
     bool center_clear() const;
-    void place_ships_at_center();
-    void fire_from(int ship_index);
-    void sync_pair();
+    void place_ship_at_center();
+    void fire();
     WavePlan plan_{};
 
     double w_, h_;
-    Mode mode_;
     Rng rng_;
     Phase phase_ = Phase::WaveIntro;
     double phase_t_ = 0.0;
@@ -192,10 +182,7 @@ private:
     long hits_ = 0, shots_ = 0;
     double play_time_ = 0.0;
 
-    std::array<Ship, 2> ships_{};
-    Vec2 pair_pos_{};
-    Vec2 pair_vel_{};
-    double pair_angle_ = 0.0;
+    Ship ship_{};
 
     std::vector<Enemy> enemies_;
     std::vector<Bullet> bullets_;

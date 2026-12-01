@@ -33,7 +33,7 @@ struct Seg2 {
     int color;
 };
 
-enum class ShipModel { Kestrel, Partner, LifeIcon };
+enum class ShipModel { Kestrel, LifeIcon };
 
 const Model &enemy_model(Kind k);
 const Model &ship_model(ShipModel m);

@@ -16,7 +16,7 @@ static int count(const Game &g, Kind k, int size = -1)
 
 static Game playing(uint64_t seed)
 {
-    Game g(1440, 900, Mode::Solo, seed);
+    Game g(1440, 900, seed);
     g.set_phase(Phase::Playing);
     g.clear_enemies();
     return g;
@@ -76,12 +76,12 @@ TEST(hex_releases_darts_that_hunt)
     CHECK(g.score() == 100);
     double d0 = 0;
     for (const auto &e : g.enemies()) {
-        if (e.alive) d0 += torus_distance(e.pos, g.ship(0).pos, 1440, 900);
+        if (e.alive) d0 += torus_distance(e.pos, g.ship().pos, 1440, 900);
     }
     for (int i = 0; i < 60; ++i) g.step(Input{});
     double d1 = 0;
     for (const auto &e : g.enemies()) {
-        if (e.alive) d1 += torus_distance(e.pos, g.ship(0).pos, 1440, 900);
+        if (e.alive) d1 += torus_distance(e.pos, g.ship().pos, 1440, 900);
     }
     CHECK(d1 < d0);
 }

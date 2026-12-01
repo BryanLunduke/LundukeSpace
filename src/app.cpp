@@ -37,8 +37,7 @@ double App::world_width_for(double aspect)
 const char *App::item_label(TitleItem it, bool sound_on)
 {
     switch (it) {
-    case TitleItem::Solo: return "PLAY SOLO";
-    case TitleItem::Linked: return "PLAY LINKED";
+    case TitleItem::Play: return "PLAY";
     case TitleItem::Scores: return "HIGH SCORES";
     case TitleItem::Controls: return "CONTROLS";
     case TitleItem::Sound: return sound_on ? "SOUND: ON" : "SOUND: OFF";
@@ -49,7 +48,7 @@ const char *App::item_label(TitleItem it, bool sound_on)
 
 App::App(std::string data_dir, double aspect, bool show_quit) : dir_(std::move(data_dir)), world_w_(world_width_for(aspect))
 {
-    items_ = {TitleItem::Solo, TitleItem::Linked, TitleItem::Scores, TitleItem::Controls, TitleItem::Sound};
+    items_ = {TitleItem::Play, TitleItem::Scores, TitleItem::Controls, TitleItem::Sound};
     if (show_quit) items_.push_back(TitleItem::Quit);
     scores_ = HighScores::defaults();
     if (!dir_.empty()) {
@@ -68,7 +67,6 @@ void App::load_settings()
     int value = 0;
     while (f >> key >> value) {
         if (key == "sound") sound_ = value != 0;
-        if (key == "linked") mode_ = value ? Mode::Linked : Mode::Solo;
     }
 }
 
@@ -76,7 +74,7 @@ void App::save_settings() const
 {
     if (dir_.empty()) return;
     std::ofstream f(dir_ + "/settings.txt", std::ios::trunc);
-    f << "sound " << (sound_ ? 1 : 0) << "\nlinked " << (mode_ == Mode::Linked ? 1 : 0) << "\n";
+    f << "sound " << (sound_ ? 1 : 0) << "\n";
 }
 
 void App::set_aspect(double aspect)
@@ -107,11 +105,10 @@ void App::go(Screen s)
     idle_ = 0.0;
 }
 
-void App::start_game(Mode mode)
+void App::start_game()
 {
-    mode_ = mode;
     save_settings();
-    game_ = std::make_unique<Game>(world_w_, kWorldH, mode, seed_++);
+    game_ = std::make_unique<Game>(world_w_, kWorldH, seed_++);
     extra_flash_ = 0.0;
     go(Screen::Play);
 }
@@ -144,8 +141,7 @@ void App::tick(const Pad &pad)
         if (pad.down) menu_ = (menu_ + 1) % n;
         if (pad.confirm) {
             switch (items_[size_t(menu_)]) {
-            case TitleItem::Solo: start_game(Mode::Solo); break;
-            case TitleItem::Linked: start_game(Mode::Linked); break;
+            case TitleItem::Play: start_game(); break;
             case TitleItem::Scores: last_rank_ = -1; go(Screen::Scores); break;
             case TitleItem::Controls: go(Screen::Controls); break;
             case TitleItem::Sound: toggle_sound(); break;
@@ -166,7 +162,7 @@ void App::tick(const Pad &pad)
             demo_t_ = 0.0;
             go(Screen::Title);
         } else if (demo_t_ < 0.0 && screen_t_ > kScoresAttract) {
-            demo_ = std::make_unique<Game>(world_w_, kWorldH, (seed_ & 1) ? Mode::Linked : Mode::Solo, seed_ * 7919);
+            demo_ = std::make_unique<Game>(world_w_, kWorldH, seed_ * 7919);
             ++seed_;
             demo_->start_wave(3);
             demo_t_ = 0.0;
@@ -212,7 +208,7 @@ void App::tick(const Pad &pad)
             if (pause_menu_ == 0) {
                 go(Screen::Play);
             } else if (pause_menu_ == 1) {
-                start_game(mode_);
+                start_game();
             } else {
                 game_.reset();
                 go(Screen::Title);
@@ -239,7 +235,7 @@ void App::tick(const Pad &pad)
             if (entry_pos_ < 2) {
                 ++entry_pos_;
             } else if (game_) {
-                ScoreEntry e{initials_, game_->score(), game_->wave(), game_->mode() == Mode::Linked ? 'L' : 'S'};
+                ScoreEntry e{initials_, game_->score(), game_->wave()};
                 last_rank_ = scores_.insert(e);
                 if (!dir_.empty()) scores_.save(dir_ + "/highscores.txt");
                 demo_t_ = 0.0;

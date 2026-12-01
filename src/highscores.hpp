@@ -15,7 +15,6 @@ struct ScoreEntry {
     std::string name;  // three letters
     long score = 0;
     int wave = 1;
-    char mode = 'S';  // S solo, L linked
 };
 
 class HighScores {

@@ -16,6 +16,7 @@ thread_dep = dependency('threads')
 
 subdir('src')
 subdir('tests')
+subdir('tools')
 
 install_data(
   'data/lunduke-space.desktop',

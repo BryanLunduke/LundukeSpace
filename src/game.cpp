@@ -11,8 +11,7 @@ namespace space {
 
 namespace {
 constexpr double kPi = 3.14159265358979323846;
-constexpr double kTurnRate = 4.6;        // rad/s, single ship
-constexpr double kPairTurnRate = 3.4;    // rad/s, linked pair
+constexpr double kTurnRate = 4.6;        // rad/s
 constexpr double kThrust = 430.0;        // units/s^2
 constexpr double kMaxSpeed = 540.0;
 constexpr double kDrag = 0.42;           // velocity *= exp(-kDrag * dt)
@@ -105,10 +104,10 @@ int kind_color(Kind k)
     return kWhite;
 }
 
-Game::Game(double world_w, double world_h, Mode mode, uint64_t seed)
-    : w_(world_w), h_(world_h), mode_(mode), rng_(seed)
+Game::Game(double world_w, double world_h, uint64_t seed)
+    : w_(world_w), h_(world_h), rng_(seed)
 {
-    place_ships_at_center();
+    place_ship_at_center();
     start_wave(1);
 }
 
@@ -117,8 +116,7 @@ void Game::resize(double w, double h)
     if (w <= 0 || h <= 0) return;
     const double sx = w / w_, sy = h / h_;
     auto fix = [&](Vec2 &p) { p = wrap_point({p.x * sx, p.y * sy}, w, h); };
-    for (auto &s : ships_) fix(s.pos);
-    fix(pair_pos_);
+    fix(ship_.pos);
     for (auto &e : enemies_) fix(e.pos);
     for (auto &b : bullets_) fix(b.pos);
     for (auto &s : shards_) fix(s.pos);
@@ -126,29 +124,10 @@ void Game::resize(double w, double h)
     h_ = h;
 }
 
-void Game::place_ships_at_center()
+void Game::place_ship_at_center()
 {
-    pair_pos_ = {w_ * 0.5, h_ * 0.5};
-    pair_vel_ = {};
-    pair_angle_ = 0.0;
-    for (auto &s : ships_) {
-        s = Ship{};
-        s.pos = pair_pos_;
-    }
-    if (mode_ == Mode::Linked) {
-        sync_pair();
-    }
-}
-
-void Game::sync_pair()
-{
-    const Vec2 dir = from_angle(pair_angle_);
-    const double half = kTetherLength * 0.5;
-    ships_[0].pos = wrap_point(pair_pos_ + dir * half, w_, h_);
-    ships_[1].pos = wrap_point(pair_pos_ - dir * half, w_, h_);
-    ships_[0].angle = pair_angle_;
-    ships_[1].angle = pair_angle_ + kPi;
-    ships_[0].vel = ships_[1].vel = pair_vel_;
+    ship_ = Ship{};
+    ship_.pos = {w_ * 0.5, h_ * 0.5};
 }
 
 void Game::start_wave(int wave)
@@ -182,7 +161,7 @@ Enemy Game::make_enemy(Kind k, int size, Vec2 pos, Vec2 vel)
 
 void Game::spawn_wave_enemies()
 {
-    const Vec2 c = mode_ == Mode::Linked ? pair_pos_ : ships_[0].pos;
+    const Vec2 c = ship_.pos;
     auto spot = [&]() {
         for (int tries = 0; tries < 64; ++tries) {
             Vec2 p{rng_.range(0, w_), rng_.range(0, h_)};
@@ -285,15 +264,13 @@ void Game::destroy_enemy(size_t index)
 void Game::lose_ship()
 {
     if (phase_ == Phase::Dying || phase_ == Phase::GameOver) return;
-    for (int i = 0; i < ship_count(); ++i) {
-        Ship &s = ships_[size_t(i)];
-        if (!s.alive) continue;
-        s.alive = false;
-        burst(s.pos, s.vel, i == 0 ? kGreen : kRed, 34, 50, 1.6);
-        burst(s.pos, s.vel, kWhite, 12, 34, 2.0);
-        burst(s.pos, s.vel, kOrange, 10, 24, 1.2);
-        rings_.push_back({s.pos, 0.0, 0.9, 150.0, i == 0 ? kGreen : kRed});
-        rings_.push_back({s.pos, -0.15, 0.7, 90.0, kWhite});
+    if (ship_.alive) {
+        ship_.alive = false;
+        burst(ship_.pos, ship_.vel, kGreen, 34, 50, 1.6);
+        burst(ship_.pos, ship_.vel, kWhite, 12, 34, 2.0);
+        burst(ship_.pos, ship_.vel, kOrange, 10, 24, 1.2);
+        rings_.push_back({ship_.pos, 0.0, 0.9, 150.0, kGreen});
+        rings_.push_back({ship_.pos, -0.15, 0.7, 90.0, kWhite});
     }
     shield_on_ = false;
     lives_ = std::max(0, lives_ - 1);
@@ -314,20 +291,18 @@ bool Game::center_clear() const
     return true;
 }
 
-void Game::fire_from(int i)
+void Game::fire()
 {
-    Ship &s = ships_[size_t(i)];
     int mine = 0;
     for (const auto &b : bullets_) {
-        if (!b.hostile && b.owner == i) ++mine;
+        if (!b.hostile) ++mine;
     }
     if (mine >= kMaxPlayerBullets) return;
-    const Vec2 dir = from_angle(s.angle);
+    const Vec2 dir = from_angle(ship_.angle);
     Bullet b;
-    b.pos = wrap_point(s.pos + dir * (kShipRadius + 4), w_, h_);
-    b.vel = dir * kBulletSpeed + s.vel * 0.5;
+    b.pos = wrap_point(ship_.pos + dir * (kShipRadius + 4), w_, h_);
+    b.vel = dir * kBulletSpeed + ship_.vel * 0.5;
     b.life = kBulletLife;
-    b.owner = i;
     bullets_.push_back(b);
     ++shots_;
     events_.push_back(Event::PlayerShot);
@@ -335,7 +310,7 @@ void Game::fire_from(int i)
 
 void Game::update_ships(const Input &in)
 {
-    const bool can_fly = ships_[0].alive && phase_ != Phase::Dying && phase_ != Phase::GameOver && phase_ != Phase::Respawn;
+    const bool can_fly = ship_.alive && phase_ != Phase::Dying && phase_ != Phase::GameOver && phase_ != Phase::Respawn;
     shield_on_ = can_fly && in.shield && shield_ > 0.02;
     if (shield_on_) {
         shield_ = std::max(0.0, shield_ - kShieldDrain * kStep);
@@ -349,58 +324,33 @@ void Game::update_ships(const Input &in)
     const double turn = clamp(in.turn, -1.0, 1.0);
     const double drag = std::exp(-kDrag * kStep);
     bool want_fire = false;
-    if (in.fire && (!fire_held_ ? ships_[0].fire_cool <= kAutoFire - kFireGap : ships_[0].fire_cool <= 0.0)) {
+    if (in.fire && (!fire_held_ ? ship_.fire_cool <= kAutoFire - kFireGap : ship_.fire_cool <= 0.0)) {
         want_fire = true;
     }
     fire_held_ = in.fire;
 
-    auto push = [&](Vec2 &vel, double angle) {
-        if (in.thrust) vel = vel + from_angle(angle) * (kThrust * kStep);
-        vel = vel * drag;
-        const double sp = length(vel);
-        if (sp > kMaxSpeed) vel = vel * (kMaxSpeed / sp);
-    };
-
-    if (mode_ == Mode::Solo) {
-        Ship &s = ships_[0];
-        s.angle += turn * kTurnRate * kStep;
-        push(s.vel, s.angle);
-        s.pos = wrap_point(s.pos + s.vel * kStep, w_, h_);
-        s.thrusting = in.thrust;
-    } else {
-        pair_angle_ += turn * kPairTurnRate * kStep;
-        push(pair_vel_, pair_angle_);
-        pair_pos_ = wrap_point(pair_pos_ + pair_vel_ * kStep, w_, h_);
-        sync_pair();
-        ships_[0].thrusting = in.thrust;
-        ships_[1].thrusting = false;
-    }
-    for (int i = 0; i < ship_count(); ++i) {
-        ships_[size_t(i)].fire_cool = std::max(0.0, ships_[size_t(i)].fire_cool - kStep);
-    }
+    ship_.angle += turn * kTurnRate * kStep;
+    if (in.thrust) ship_.vel = ship_.vel + from_angle(ship_.angle) * (kThrust * kStep);
+    ship_.vel = ship_.vel * drag;
+    const double sp = length(ship_.vel);
+    if (sp > kMaxSpeed) ship_.vel = ship_.vel * (kMaxSpeed / sp);
+    ship_.pos = wrap_point(ship_.pos + ship_.vel * kStep, w_, h_);
+    ship_.thrusting = in.thrust;
+    ship_.fire_cool = std::max(0.0, ship_.fire_cool - kStep);
     if (want_fire) {
-        for (int i = 0; i < ship_count(); ++i) fire_from(i);
-        for (int i = 0; i < ship_count(); ++i) ships_[size_t(i)].fire_cool = kAutoFire;
+        fire();
+        ship_.fire_cool = kAutoFire;
     }
 }
 
 void Game::update_enemies()
 {
-    // Closest live ship, for the enemies that hunt.
+    // The live ship, for the enemies that hunt.
     auto target = [&](Vec2 from, Vec2 *out) {
-        double best = 1e18;
-        bool found = false;
-        for (int i = 0; i < ship_count(); ++i) {
-            const Ship &s = ships_[size_t(i)];
-            if (!s.alive || phase_ == Phase::Respawn || phase_ == Phase::Dying || phase_ == Phase::GameOver) continue;
-            const double d = torus_distance(from, s.pos, w_, h_);
-            if (d < best) {
-                best = d;
-                *out = s.pos;
-                found = true;
-            }
-        }
-        return found;
+        if (!ship_.alive || phase_ == Phase::Respawn || phase_ == Phase::Dying || phase_ == Phase::GameOver) return false;
+        *out = ship_.pos;
+        (void)from;
+        return true;
     };
 
     const size_t count = enemies_.size();
@@ -482,19 +432,14 @@ void Game::update_bullets()
                     break;
                 }
             }
-        } else if (phase_ == Phase::Playing || phase_ == Phase::WaveIntro) {
-            for (int i = 0; i < ship_count(); ++i) {
-                const Ship &s = ships_[size_t(i)];
-                if (!s.alive) continue;
-                const double r = shield_on_ ? kShieldRadius : kShipRadius * 0.8;
-                if (swept_hit(from, step, s.pos, r, w_, h_)) {
-                    b.life = 0;
-                    if (shield_on_) {
-                        events_.push_back(Event::ShieldBump);
-                    } else if (invuln_ <= 0) {
-                        lose_ship();
-                    }
-                    break;
+        } else if ((phase_ == Phase::Playing || phase_ == Phase::WaveIntro) && ship_.alive) {
+            const double r = shield_on_ ? kShieldRadius : kShipRadius * 0.8;
+            if (swept_hit(from, step, ship_.pos, r, w_, h_)) {
+                b.life = 0;
+                if (shield_on_) {
+                    events_.push_back(Event::ShieldBump);
+                } else if (invuln_ <= 0) {
+                    lose_ship();
                 }
             }
         }
@@ -505,33 +450,29 @@ void Game::update_bullets()
 void Game::collide()
 {
     if (phase_ != Phase::Playing && phase_ != Phase::WaveIntro) return;
-    for (int si = 0; si < ship_count(); ++si) {
-        Ship &s = ships_[size_t(si)];
-        if (!s.alive) continue;
-        for (size_t i = 0; i < enemies_.size(); ++i) {
-            Enemy &e = enemies_[i];
-            if (!e.alive) continue;
-            const double r = shield_on_ ? kShieldRadius : kShipRadius * 0.85;
-            if (!circles_touch(s.pos, r, e.pos, e.radius * 0.85, w_, h_)) continue;
-            if (e.kind == Kind::Crate) {
-                destroy_enemy(i);
-                continue;
-            }
-            if (shield_on_) {
-                Vec2 n = torus_delta(s.pos, e.pos, w_, h_);
-                const double len = std::max(1e-6, length(n));
-                n = n * (1.0 / len);
-                const Vec2 sv = mode_ == Mode::Linked ? pair_vel_ : s.vel;
-                const double closing = dot(e.vel - sv, n);
-                if (closing < 0) e.vel = e.vel - n * (2.0 * closing);
-                e.pos = wrap_point(s.pos + n * (r + e.radius * 0.85 + 1.0), w_, h_);
-                shield_ = std::max(0.0, shield_ - 0.08);
-                events_.push_back(Event::ShieldBump);
-            } else if (invuln_ <= 0) {
-                destroy_enemy(i);
-                lose_ship();
-                return;
-            }
+    if (!ship_.alive) return;
+    for (size_t i = 0; i < enemies_.size(); ++i) {
+        Enemy &e = enemies_[i];
+        if (!e.alive) continue;
+        const double r = shield_on_ ? kShieldRadius : kShipRadius * 0.85;
+        if (!circles_touch(ship_.pos, r, e.pos, e.radius * 0.85, w_, h_)) continue;
+        if (e.kind == Kind::Crate) {
+            destroy_enemy(i);
+            continue;
+        }
+        if (shield_on_) {
+            Vec2 n = torus_delta(ship_.pos, e.pos, w_, h_);
+            const double len = std::max(1e-6, length(n));
+            n = n * (1.0 / len);
+            const double closing = dot(e.vel - ship_.vel, n);
+            if (closing < 0) e.vel = e.vel - n * (2.0 * closing);
+            e.pos = wrap_point(ship_.pos + n * (r + e.radius * 0.85 + 1.0), w_, h_);
+            shield_ = std::max(0.0, shield_ - 0.08);
+            events_.push_back(Event::ShieldBump);
+        } else if (invuln_ <= 0) {
+            destroy_enemy(i);
+            lose_ship();
+            return;
         }
     }
 }
@@ -593,7 +534,7 @@ void Game::step(const Input &in)
         break;
     case Phase::Respawn:
         if (center_clear() || phase_t_ > 4.0) {
-            place_ships_at_center();
+            place_ship_at_center();
             invuln_ = kRespawnInvuln;
             phase_ = enemies_left() > 0 ? Phase::Playing : Phase::WaveIntro;
             phase_t_ = 0.0;
@@ -607,14 +548,13 @@ void Game::step(const Input &in)
 Input autopilot(const Game &g, double t)
 {
     Input in;
-    const Ship &me = g.ship(0);
+    const Ship &me = g.ship();
     if (!me.alive) return in;
     const double w = g.world_w(), h = g.world_h();
-    const Vec2 origin = g.mode() == Mode::Linked ? g.pair_center() : me.pos;
     const Enemy *best = nullptr;
     double best_d = 1e18;
     for (const auto &e : g.enemies()) {
-        const double d = torus_distance(origin, e.pos, w, h) - e.radius;
+        const double d = torus_distance(me.pos, e.pos, w, h) - e.radius;
         if (d < best_d) {
             best_d = d;
             best = &e;
@@ -624,20 +564,14 @@ Input autopilot(const Game &g, double t)
         in.turn = std::sin(t * 0.7) * 0.3;
         return in;
     }
-    const Vec2 d0 = torus_delta(origin, best->pos, w, h);
+    const Vec2 d0 = torus_delta(me.pos, best->pos, w, h);
     const double flight = length(d0) / kBulletSpeed;
     const Vec2 aim = d0 + best->vel * flight;
     const double want = std::atan2(aim.y, aim.x);
-    double facing = g.mode() == Mode::Linked ? g.pair_angle() : me.angle;
-    double diff = angle_diff(facing, want);
-    if (g.mode() == Mode::Linked) {
-        const double other = angle_diff(facing + kPi, want);  // the red ship can take it
-        if (std::fabs(other) < std::fabs(diff)) diff = other;
-    }
+    const double diff = angle_diff(me.angle, want);
     in.turn = clamp(diff * 3.0, -1.0, 1.0);
     in.fire = std::fabs(diff) < 0.2 && std::fmod(t, 0.3) < 0.15;
-    const Vec2 sv = g.mode() == Mode::Linked ? me.vel : me.vel;
-    in.thrust = best_d > 420 && length(sv) < 120 && std::fabs(diff) < 0.5;
+    in.thrust = best_d > 420 && length(me.vel) < 120 && std::fabs(diff) < 0.5;
     in.shield = best_d < 60 && g.shield() > 0.2;
     return in;
 }

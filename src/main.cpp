@@ -257,7 +257,6 @@ int run_ui_script(App &app, const std::function<void()> &frame)
     Pad down;
     down.down = true;
     press(down);
-    press(down);
     press(down);  // Controls
     Pad ok;
     ok.confirm = true;
@@ -270,8 +269,7 @@ int run_ui_script(App &app, const std::function<void()> &frame)
     up.up = true;
     press(up);
     press(up);
-    press(up);
-    press(ok);  // PLAY SOLO
+    press(ok);  // PLAY
     if (!expect(Screen::Play, "play")) return 1;
     idle(60);
     Pad pause;
@@ -284,7 +282,7 @@ int run_ui_script(App &app, const std::function<void()> &frame)
     for (int i = 0; i < 60 * 600 && app.screen() == Screen::Play; ++i) {
         Pad p;
         const Game *g = app.game();
-        const Ship &s = g->ship(0);
+        const Ship &s = g->ship();
         double best = 1e18;
         Vec2 to{};
         for (const auto &e : g->enemies()) {
@@ -413,7 +411,7 @@ int main(int argc, char **argv)
             app.tick(Pad{});
             frame();
         }
-        app.start_game(Mode::Linked);
+        app.start_game();
         for (int i = 0; i < 240; ++i) {
             clock += kStep;
             Pad p;

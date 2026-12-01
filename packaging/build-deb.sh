@@ -49,9 +49,8 @@ Maintainer: LCOS <lcos@lunduke.com>
 Homepage: https://lunduke.com
 Depends: ${SHLIBS_DEPS}
 Description: Lunduke Space, a one-player vector space shooter for LCOS
- Arcade space shooter drawn entirely in glowing vector lines, with solo
- and linked-pair play for one player, local high scores, keyboard and
- gamepad. GPL-3.0-or-later.
+ Arcade space shooter drawn entirely in glowing vector lines. One player,
+ a local high-score table, keyboard and gamepad. GPL-3.0-or-later.
 CTRL
 
 cat > "$DEST/DEBIAN/postinst" << 'POST'

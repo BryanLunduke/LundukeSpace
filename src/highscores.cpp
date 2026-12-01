@@ -30,7 +30,7 @@ HighScores HighScores::defaults()
     HighScores h;
     const char *names[kSize] = {"LDK", "VEC", "ORB", "ZAP", "SUN", "HEX", "GYR", "BOX", "ION", "DOT"};
     const long scores[kSize] = {15000, 12000, 10000, 8000, 6500, 5000, 4000, 3000, 2000, 1000};
-    for (size_t i = 0; i < kSize; ++i) h.e_.push_back({names[i], scores[i], int(8 - i * 7 / 10), 'S'});
+    for (size_t i = 0; i < kSize; ++i) h.e_.push_back({names[i], scores[i], int(8 - i * 7 / 10)});
     return h;
 }
 
@@ -57,7 +57,7 @@ std::string HighScores::serialize() const
 {
     std::ostringstream o;
     o << "LUNDUKE-SPACE-SCORES 1\n";
-    for (const auto &e : e_) o << e.name << ' ' << e.score << ' ' << e.wave << ' ' << e.mode << '\n';
+    for (const auto &e : e_) o << e.name << ' ' << e.score << ' ' << e.wave << '\n';
     return o.str();
 }
 
@@ -70,11 +70,11 @@ HighScores HighScores::parse(const std::string &text)
     while (std::getline(in, line)) {
         std::istringstream ls(line);
         ScoreEntry e;
-        std::string name, mode;
-        if (!(ls >> name >> e.score >> e.wave >> mode)) continue;
+        std::string name;
+        // A trailing mode letter from earlier builds is ignored.
+        if (!(ls >> name >> e.score >> e.wave)) continue;
         if (e.score <= 0 || e.score > 999999999L || e.wave < 1 || e.wave > 9999) continue;
         e.name = clean_initials(name);
-        e.mode = mode == "L" ? 'L' : 'S';
         h.e_.push_back(e);
     }
     std::stable_sort(h.e_.begin(), h.e_.end(), [](const ScoreEntry &a, const ScoreEntry &b) { return a.score > b.score; });
