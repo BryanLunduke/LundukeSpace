@@ -13,3 +13,6 @@ endif
 headless = ['SDL_VIDEODRIVER=dummy', 'SDL_AUDIODRIVER=dummy', 'SDL_RENDER_DRIVER=software']
 test('smoke', lunduke_space_exe, env: headless + ['LUNDUKE_SPACE_SMOKE=1'], timeout: 120)
 test('ui_test', lunduke_space_exe, env: headless + ['LUNDUKE_SPACE_UI_TEST=1'], timeout: 300)
+if python3.found()
+  test('steam_input', python3, args: [files('steam_input_test.py'), meson.project_source_root()])
+endif

@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Bryan Lunduke
+// See COPYING.
+//
+// Steam Input Action Manifest for Lunduke Space.
+// Gamepad emulation: Steam hands the game an Xbox-style pad, read through
+// SDL like any pad. Each physical control sends the same Xbox control, so
+// the in-game mapping (src/main.cpp, Controls::step_pad) applies. One legacy
+// action set; the game does not use the Steam Input API. See
+// packaging/steam/README.md.
+"Action Manifest"
+{
+	"configurations"
+	{
+		"controller_neptune"
+		{
+			"0"
+			{
+				"path"		"lunduke_space_deck.vdf"
+			}
+		}
+		"controller_steamcontroller_gordon"
+		{
+			"0"
+			{
+				"path"		"lunduke_space_deck.vdf"
+			}
+		}
+		"controller_xboxone"
+		{
+			"0"
+			{
+				"path"		"lunduke_space_gamepad.vdf"
+			}
+		}
+		"controller_xbox360"
+		{
+			"0"
+			{
+				"path"		"lunduke_space_gamepad.vdf"
+			}
+		}
+		"controller_ps4"
+		{
+			"0"
+			{
+				"path"		"lunduke_space_gamepad.vdf"
+			}
+		}
+		"controller_ps5"
+		{
+			"0"
+			{
+				"path"		"lunduke_space_gamepad.vdf"
+			}
+		}
+		"controller_switch_pro"
+		{
+			"0"
+			{
+				"path"		"lunduke_space_gamepad.vdf"
+			}
+		}
+		"controller_generic"
+		{
+			"0"
+			{
+				"path"		"lunduke_space_gamepad.vdf"
+			}
+		}
+	}
+	"actions"
+	{
+		"Default"
+		{
+			"title"		"#Set_Default"
+			"legacy_set"		"1"
+		}
+	}
+	"localization"
+	{
+		"english"
+		{
+			"Set_Default"		"Space"
+		}
+	}
+}

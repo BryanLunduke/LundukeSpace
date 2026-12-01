@@ -428,6 +428,9 @@ int main(int argc, char **argv)
         Uint64 last = SDL_GetTicksNS();
         double acc = 0.0;
         bool running = true;
+        const bool show_fps = env_on("LUNDUKE_SPACE_FPS");
+        Uint64 fps_start = last, paint_ns = 0;
+        int frames = 0;
         while (running && !app.quit_requested()) {
             SDL_Event e;
             bool toggle_fs = false;
@@ -460,7 +463,20 @@ int main(int argc, char **argv)
                 ++steps;
             }
             if (app.sound_on() != was_sound) sound.enable(app.sound_on());
+            const Uint64 f0 = SDL_GetTicksNS();
             frame();
+            if (show_fps) {
+                // LUNDUKE_SPACE_FPS=1: print frame rate and paint time every 5 s.
+                paint_ns += SDL_GetTicksNS() - f0;
+                ++frames;
+                if (now - fps_start > 5000000000ULL) {
+                    std::cout << "fps " << frames * 1e9 / double(now - fps_start) << "  paint+present ms "
+                              << paint_ns / 1e6 / std::max(1, frames) << "  " << pw << "x" << ph << std::endl;
+                    fps_start = now;
+                    frames = 0;
+                    paint_ns = 0;
+                }
+            }
         }
     }
 
