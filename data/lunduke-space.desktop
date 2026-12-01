@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=Lunduke Space
+Comment=Vector space shooter
+Exec=lunduke-space
+Icon=lunduke-space
+Terminal=false
+Type=Application
+Categories=Game;ArcadeGame;
+StartupNotify=true

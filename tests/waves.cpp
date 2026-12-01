@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Waves and difficulty ramp.
+#include "check.hpp"
+#include "game.hpp"
+
+using namespace space;
+
+TEST(first_wave_is_cubes_only)
+{
+    const WavePlan p = wave_plan(1);
+    CHECK(p.cubes == 4);
+    CHECK(p.frames + p.spikers + p.hexes + p.gyros + p.prisms == 0);
+    CHECK_NEAR(p.speed, 1.0, 1e-9);
+    CHECK(p.crate_chance == 0.0);
+}
+
+TEST(new_enemy_each_early_wave)
+{
+    CHECK(wave_plan(1).frames == 0 && wave_plan(2).frames > 0);
+    CHECK(wave_plan(2).spikers == 0 && wave_plan(3).spikers > 0);
+    CHECK(wave_plan(3).hexes == 0 && wave_plan(4).hexes > 0);
+    CHECK(wave_plan(4).gyros == 0 && wave_plan(5).gyros > 0);
+    CHECK(wave_plan(5).prisms == 0 && wave_plan(6).prisms > 0);
+}
+
+TEST(difficulty_never_eases)
+{
+    for (int w = 1; w < 60; ++w) {
+        const WavePlan a = wave_plan(w), b = wave_plan(w + 1);
+        CHECK(b.total() >= a.total());
+        CHECK(b.speed >= a.speed);
+        CHECK(b.prism_fire <= a.prism_fire);
+        CHECK(b.crate_chance >= a.crate_chance);
+    }
+    CHECK(wave_plan(10).total() > wave_plan(1).total() * 2);
+    CHECK(wave_plan(100).speed <= 2.0);
+    CHECK(wave_plan(100).prism_fire >= 1.2);
+    CHECK(wave_plan(100).total() <= 23);
+}
+
+TEST(wave_intro_then_spawn_away_from_ship)
+{
+    Game g(1440, 900, Mode::Solo, 3);
+    CHECK(g.phase() == Phase::WaveIntro);
+    CHECK(g.wave() == 1);
+    CHECK(g.enemies().empty());
+    for (int i = 0; i < 121; ++i) g.step(Input{});
+    CHECK(g.phase() == Phase::Playing);
+    CHECK(g.enemies_left() == 4);
+    for (const auto &e : g.enemies()) CHECK(torus_distance(e.pos, g.ship(0).pos, 1440, 900) > 250);
+}
+
+TEST(clearing_a_wave_starts_the_next)
+{
+    Game g(1440, 900, Mode::Solo, 4);
+    for (int i = 0; i < 121; ++i) g.step(Input{});
+    while (g.enemies_left() > 0) {
+        for (size_t i = 0; i < g.enemies().size(); ++i) {
+            if (g.enemies()[i].alive) {
+                g.destroy_enemy(i);
+                break;
+            }
+        }
+    }
+    const long before = g.score();
+    g.step(Input{});
+    CHECK(g.wave() == 2);
+    CHECK(g.phase() == Phase::WaveIntro);
+    CHECK(g.score() == before + 100);  // wave bonus 100 x wave
+    for (int i = 0; i < 121; ++i) g.step(Input{});
+    CHECK(g.enemies_left() == wave_plan(2).total());
+}
+
+TEST(later_waves_move_faster)
+{
+    auto mean_speed = [](int wave) {
+        Game g(1440, 900, Mode::Solo, 77);
+        g.start_wave(wave);
+        for (int i = 0; i < 121; ++i) g.step(Input{});
+        double s = 0;
+        int n = 0;
+        for (const auto &e : g.enemies()) {
+            if (e.kind == Kind::Cube) {
+                s += length(e.vel);
+                ++n;
+            }
+        }
+        return n ? s / n : 0.0;
+    };
+    CHECK(mean_speed(12) > mean_speed(1) * 1.3);
+}
+
+TEST(autopilot_survives_and_scores)
+{
+    // The attract demo pilot should make progress; it also exercises a long
+    // deterministic run through several waves with every enemy type.
+    Game g(1600, 900, Mode::Solo, 1234);
+    double t = 0;
+    for (int i = 0; i < 60 * 120 && g.phase() != Phase::GameOver; ++i) {
+        g.step(autopilot(g, t));
+        t += kStep;
+    }
+    CHECK(g.score() > 1000);
+    CHECK(g.wave() >= 2);
+}
+
+TEST(deterministic_with_seed)
+{
+    Game a(1440, 900, Mode::Solo, 99), b(1440, 900, Mode::Solo, 99);
+    double t = 0;
+    for (int i = 0; i < 2000; ++i) {
+        a.step(autopilot(a, t));
+        b.step(autopilot(b, t));
+        t += kStep;
+    }
+    CHECK(a.score() == b.score());
+    CHECK(a.enemies().size() == b.enemies().size());
+}
+
+TEST(resize_keeps_things_inside)
+{
+    Game g(1440, 900, Mode::Solo, 5);
+    for (int i = 0; i < 200; ++i) g.step(Input{});
+    g.resize(1600, 900);
+    for (const auto &e : g.enemies()) CHECK(e.pos.x >= 0 && e.pos.x < 1600);
+    CHECK(g.world_w() == 1600);
+}
+
+TEST_MAIN()
