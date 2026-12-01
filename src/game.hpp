@@ -83,6 +83,13 @@ struct Shard {
     int color = 0;  // palette index, see render
 };
 
+// An expanding shock ring drawn around a big explosion.
+struct Ring {
+    Vec2 pos;
+    double life = 0, max_life = 0.6, radius = 60;
+    int color = 0;
+};
+
 struct WavePlan {
     int cubes = 0, frames = 0, spikers = 0, hexes = 0, gyros = 0, prisms = 0;
     double speed = 1.0;          // enemy speed multiplier
@@ -147,6 +154,7 @@ public:
     const std::vector<Enemy> &enemies() const { return enemies_; }
     const std::vector<Bullet> &bullets() const { return bullets_; }
     const std::vector<Shard> &shards() const { return shards_; }
+    const std::vector<Ring> &rings() const { return rings_; }
     const std::vector<Event> &events() const { return events_; }
     int enemies_left() const;  // enemies that must die to clear the wave
     long hits() const { return hits_; }
@@ -160,7 +168,7 @@ private:
     void update_enemies();
     void update_bullets();
     void collide();
-    void burst(Vec2 at, Vec2 vel, int color, int count, double size);
+    void burst(Vec2 at, Vec2 vel, int color, int count, double size, double speed = 1.0);
     bool center_clear() const;
     void place_ships_at_center();
     void fire_from(int ship_index);
@@ -192,6 +200,7 @@ private:
     std::vector<Enemy> enemies_;
     std::vector<Bullet> bullets_;
     std::vector<Shard> shards_;
+    std::vector<Ring> rings_;
     std::vector<Event> events_;
 };
 

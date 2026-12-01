@@ -56,3 +56,12 @@ Scores and settings live in `~/.local/share/lunduke-space/` on Linux and
 
 GPL-3.0-or-later; see `COPYING`. All shapes, names and the font are original
 to Lunduke Space.
+
+## Self-tests
+
+The game binary has two headless self-test modes, used by `meson test` and
+by the `windows-smoke` CI job: `LUNDUKE_SPACE_SMOKE=1` (draw title and play
+frames, quit) and `LUNDUKE_SPACE_UI_TEST=1` (drive title, controls, play,
+pause, game over, initials and high scores with scripted input). Neither
+writes scores or settings. `LUNDUKE_SPACE_FPS=1` prints the frame rate every
+five seconds.

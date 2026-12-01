@@ -323,6 +323,19 @@ void draw_game(cairo_t *cr, int wpx, int hpx, const Game &g, const DrawOptions &
         const Vec2 d = from_angle(s.angle) * (s.len * 0.5);
         L.add(v.X(s.pos.x - d.x), v.Y(s.pos.y - d.y), v.X(s.pos.x + d.x), v.Y(s.pos.y + d.y), s.color, a);
     }
+    for (const auto &r : g.rings()) {
+        if (r.life < 0) continue;
+        const double k = r.life / r.max_life;
+        const double rad = r.radius * (0.15 + 0.85 * (1.0 - (1.0 - k) * (1.0 - k)));
+        const int n = 24;
+        wrapped(v, r.pos.x, r.pos.y, rad, [&](double x, double y) {
+            for (int i = 0; i < n; i += 1) {
+                const double a0 = 2 * kPi * i / n, a1 = a0 + 2 * kPi / n * 0.55;
+                L.add(v.X(x + std::cos(a0) * rad), v.Y(y + std::sin(a0) * rad), v.X(x + std::cos(a1) * rad),
+                      v.Y(y + std::sin(a1) * rad), r.color, (1.0 - k) * 0.9);
+            }
+        });
+    }
     const bool blink = g.invulnerable() > 0;
     if (g.mode() == Mode::Linked) {
         const Ship &a = g.ship(0), &b = g.ship(1);

@@ -167,4 +167,19 @@ TEST(shot_accounting)
     CHECK(g.hits() == 1);
 }
 
+TEST(explosions_leave_shards_and_rings_that_fade)
+{
+    Game g = playing(10);
+    g.add_enemy(g.make_enemy(Kind::Cube, 3, {300, 300}, {0, 0}));
+    g.add_enemy(g.make_enemy(Kind::Cube, 3, {900, 600}, {0, 0}));
+    g.destroy_enemy(0);
+    CHECK(!g.shards().empty());
+    CHECK(g.rings().size() == 1);
+    g.lose_ship();
+    CHECK(g.rings().size() == 3);
+    for (int i = 0; i < 60 * 4; ++i) g.step(Input{});
+    CHECK(g.shards().empty());
+    CHECK(g.rings().empty());
+}
+
 TEST_MAIN()

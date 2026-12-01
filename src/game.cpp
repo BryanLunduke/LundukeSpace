@@ -221,16 +221,16 @@ void Game::add_score(long points)
     }
 }
 
-void Game::burst(Vec2 at, Vec2 vel, int color, int count, double size)
+void Game::burst(Vec2 at, Vec2 vel, int color, int count, double size, double speed)
 {
     for (int i = 0; i < count; ++i) {
         Shard s;
         s.pos = at + from_angle(rng_.range(0, 2 * kPi)) * rng_.range(0, size * 0.5);
-        s.vel = vel * 0.4 + from_angle(rng_.range(0, 2 * kPi)) * rng_.range(40, 210);
+        s.vel = vel * 0.4 + from_angle(rng_.range(0, 2 * kPi)) * (rng_.range(40, 210) * speed);
         s.angle = rng_.range(0, 2 * kPi);
         s.spin = rng_.range(-9, 9);
         s.len = rng_.range(size * 0.18, size * 0.5);
-        s.max_life = rng_.range(0.6, 1.3);
+        s.max_life = rng_.range(0.6, 1.3) * (speed > 1.0 ? 1.4 : 1.0);
         s.color = color;
         shards_.push_back(s);
     }
@@ -250,6 +250,7 @@ void Game::destroy_enemy(size_t index)
         events_.push_back(Event::CrateCaught);
     }
     burst(dead.pos, dead.vel, kind_color(dead.kind), large ? 18 : 10, dead.radius * 1.6);
+    if (large) rings_.push_back({dead.pos, 0.0, 0.45, dead.radius * 1.8, kind_color(dead.kind)});
     if (dead.kind == Kind::Frame || dead.kind == Kind::Hex || dead.kind == Kind::Prism) {
         burst(dead.pos, dead.vel, kRed, large ? 6 : 3, dead.radius);
     }
@@ -288,8 +289,11 @@ void Game::lose_ship()
         Ship &s = ships_[size_t(i)];
         if (!s.alive) continue;
         s.alive = false;
-        burst(s.pos, s.vel, i == 0 ? kGreen : kRed, 26, 46);
-        burst(s.pos, s.vel, kWhite, 8, 30);
+        burst(s.pos, s.vel, i == 0 ? kGreen : kRed, 34, 50, 1.6);
+        burst(s.pos, s.vel, kWhite, 12, 34, 2.0);
+        burst(s.pos, s.vel, kOrange, 10, 24, 1.2);
+        rings_.push_back({s.pos, 0.0, 0.9, 150.0, i == 0 ? kGreen : kRed});
+        rings_.push_back({s.pos, -0.15, 0.7, 90.0, kWhite});
     }
     shield_on_ = false;
     lives_ = std::max(0, lives_ - 1);
@@ -551,6 +555,8 @@ void Game::step(const Input &in)
         s.life += kStep;
     }
     shards_.erase(std::remove_if(shards_.begin(), shards_.end(), [](const Shard &s) { return s.life >= s.max_life; }), shards_.end());
+    for (auto &r : rings_) r.life += kStep;
+    rings_.erase(std::remove_if(rings_.begin(), rings_.end(), [](const Ring &r) { return r.life >= r.max_life; }), rings_.end());
     enemies_.erase(std::remove_if(enemies_.begin(), enemies_.end(), [](const Enemy &e) { return !e.alive; }), enemies_.end());
 
     switch (phase_) {
