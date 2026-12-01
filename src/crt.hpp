@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Bryan Lunduke
+// See COPYING.
+//
+// Optional full-screen CRT post-process, ported from the Lunduke Video
+// mpv shaders (crt-color.glsl and crt-bw.glsl). This is a procedural
+// filter over the already-drawn vector frame: no image assets are loaded,
+// so it stays within the game's 100% vector rule. Default is off (Vector).
+
+#pragma once
+
+#include <cstdint>
+#include <string>
+
+namespace space {
+
+enum class DisplayMode { Vector = 0, CrtColor = 1, CrtBw = 2 };
+
+const char *display_label(DisplayMode mode);  // "Vector", "CRT Color TV", "CRT B&W TV"
+const char *display_id(DisplayMode mode);     // "vector", "crt-color", "crt-bw"
+DisplayMode parse_display(const std::string &id);
+DisplayMode cycle_display_mode(DisplayMode mode, int dir = 1);
+
+// Apply the filter in place to a CAIRO_FORMAT_ARGB32 buffer (native-endian
+// 0xAARRGGBB). Vector is a no-op. `frame` drives the per-frame flicker and
+// the B&W grain, matching Lunduke Video's FRAME uniform (wrapped at 4096).
+// `flicker` false holds the brightness steady (the accessibility setting).
+void crt_apply(std::uint8_t *data, int stride, int width, int height, DisplayMode mode, int frame, bool flicker = true);
+
+}  // namespace space

@@ -1,0 +1,33 @@
+// Windows resources for Lunduke Space: icon, manifest and version info.
+// The .ico is generated from the vector ship model by tools/make-icon;
+// it is the only raster file in the tree.
+#include <windows.h>
+
+1 ICON "lunduke-space.ico"
+CREATEPROCESS_MANIFEST_RESOURCE_ID RT_MANIFEST "lunduke-space.manifest"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION 0,1,0,0
+PRODUCTVERSION 0,1,0,0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "CompanyName", "The Lunduke Journal"
+      VALUE "FileDescription", "Lunduke Space"
+      VALUE "FileVersion", "0.1.0"
+      VALUE "InternalName", "lunduke-space"
+      VALUE "LegalCopyright", "Copyright (C) 2026 Bryan Lunduke. GPL-3.0-or-later. See COPYING."
+      VALUE "OriginalFilename", "lunduke-space.exe"
+      VALUE "ProductName", "Lunduke Space"
+      VALUE "ProductVersion", "0.1.0"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END

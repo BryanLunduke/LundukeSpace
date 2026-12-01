@@ -1,0 +1,16 @@
+Source: lunduke-space
+Section: games
+Priority: optional
+Maintainer: LCOS <lcos@lunduke.com>
+Build-Depends: meson, ninja-build, pkg-config, g++, libsdl3-dev, libcairo2-dev, python3
+Homepage: https://lunduke.com
+Standards-Version: 4.6.2
+
+Package: lunduke-space
+Architecture: amd64
+Depends: ${shlibs:Depends}, ${misc:Depends}
+Description: Lunduke Space, a one-player vector space shooter for LCOS
+ Arcade space shooter drawn entirely in glowing vector lines. Rotate,
+ thrust and fire through waves of tumbling wireframe enemies that split
+ apart. One player, a local high-score table, keyboard and
+ gamepad. GPL-3.0-or-later; see /usr/share/doc/lunduke-space.

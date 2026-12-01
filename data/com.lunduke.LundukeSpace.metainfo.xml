@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.lunduke.LundukeSpace</id>
+  <metadata_license>FSFAP</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>Lunduke Space</name>
+  <summary>One-player vector space shooter</summary>
+  <description>
+    <p>
+      Lunduke Space is an arcade shooter drawn entirely in glowing vector
+      lines. Rotate, thrust and fire through waves of tumbling wireframe
+      cubes, frames, spikers, hexes, gyros and prisms. Big ones split into
+      smaller ones, and each wave is faster and busier than the last.
+    </p>
+    <p>
+      Fly one ship, the Kestrel. Scores are kept in a local high-score table.
+    </p>
+  </description>
+  <url type="homepage">https://lunduke.com</url>
+  <launchable type="desktop-id">lunduke-space.desktop</launchable>
+  <provides>
+    <binary>lunduke-space</binary>
+  </provides>
+  <developer id="com.lunduke">
+    <name>The Lunduke Journal</name>
+  </developer>
+  <content_rating type="oars-1.1">
+    <content_attribute id="violence-cartoon">mild</content_attribute>
+  </content_rating>
+  <releases>
+    <release version="0.1.0" date="2026-12-01"/>
+  </releases>
+</component>

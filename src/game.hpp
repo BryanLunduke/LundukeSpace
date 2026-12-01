@@ -1,0 +1,306 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Bryan Lunduke
+// See COPYING.
+//
+// Game rules for Lunduke Space. No SDL or drawing here, so the tests can
+// drive every rule (wrap, collisions, splitting, scoring, waves) directly.
+
+#pragma once
+
+#include "vec.hpp"
+
+#include <array>
+#include <vector>
+
+namespace space {
+
+inline constexpr double kStep = 1.0 / 60.0;  // fixed logic step, seconds
+inline constexpr double kWorldH = 900.0;      // world height; width follows the screen
+
+// Enemy names are Lunduke Space's own.
+enum class Kind { Cube, Frame, Spiker, Shard, Hex, Dart, Gyro, Prism, Crate };
+inline constexpr int kKindCount = 9;
+
+// Rest is the short beat after the last enemy of a wave is cleared (tally, then warp).
+enum class Phase { WaveIntro, Playing, Respawn, Dying, GameOver, Rest };
+
+enum class Event {
+    PlayerShot,
+    EnemyShot,
+    HitSmall,
+    HitLarge,
+    ShipLost,
+    ExtraLife,
+    WaveStart,
+    WaveClear,
+    ShieldBump,
+    CrateCaught,
+    Graze,
+    Combo,
+    Bonus,
+};
+
+struct Input {
+    double turn = 0.0;  // -1 left .. +1 right
+    bool thrust = false;
+    bool fire = false;  // held; the game fires on the press edge and auto-repeats slowly
+    bool shield = false;
+};
+
+struct Ship {
+    Vec2 pos;
+    Vec2 vel;
+    double angle = -1.5707963267948966;  // facing up
+    double fire_cool = 0.0;
+    bool alive = true;
+    bool thrusting = false;
+};
+
+struct Enemy {
+    Kind kind = Kind::Cube;
+    int size = 3;  // 3 large, 2 medium, 1 small (only Cube and Frame use 3 sizes)
+    Vec2 pos;
+    Vec2 vel;
+    double radius = 10.0;
+    double rx = 0, ry = 0, rz = 0;     // tumble angles (renderer projects 3D models)
+    double vrx = 0, vry = 0, vrz = 0;  // tumble rates
+    double timer = 0.0;                // kind-specific: fire timer, curve phase, lifetime
+    bool alive = true;
+    bool grazed = false;               // already paid a graze bonus (or does not give one)
+    int family = 0;                    // split-family id for the combo (0 = none)
+};
+
+struct Bullet {
+    Vec2 pos;
+    Vec2 vel;
+    double life = 0.0;
+    bool hostile = false;
+    int owner = 0;  // reserved; player shots are 0
+    bool grazed = false;
+};
+
+// A line fragment left behind by an explosion.
+struct Shard {
+    Vec2 pos;
+    Vec2 vel;
+    double angle = 0, spin = 0, len = 6;
+    double life = 0, max_life = 1;
+    int color = 0;  // palette index, see render
+};
+
+// A long line piece of a wrecked ship or enemy: tumbles outward and fades.
+struct Debris {
+    Vec2 pos;
+    Vec2 vel;
+    double angle = 0, spin = 0, len = 20;
+    double life = 0, max_life = 1.4;
+    int color = 0;
+};
+
+// A burst of short radial ticks where a shot lands.
+struct Spark {
+    Vec2 pos;
+    double life = 0, max_life = 0.22;
+    double angle = 0, reach = 18;
+    int count = 7;
+    int color = 0;
+};
+
+enum class PopupKind { Graze, Combo, Life, Crate };
+
+// Floating score text (graze, combo, crate pickups).
+struct Popup {
+    Vec2 pos;
+    PopupKind kind = PopupKind::Graze;
+    long value = 0;
+    int chain = 0;
+    double life = 0, max_life = 1.0;
+};
+
+// The tally shown during the rest beat after a wave.
+struct ClearTally {
+    int wave = 0;
+    long shots = 0, hits = 0;
+    int percent = 0;
+    long wave_bonus = 0, accuracy_bonus = 0;
+};
+
+// An expanding shock ring drawn around a big explosion.
+struct Ring {
+    Vec2 pos;
+    double life = 0, max_life = 0.6, radius = 60;
+    int color = 0;
+};
+
+struct WavePlan {
+    int cubes = 0, frames = 0, spikers = 0, hexes = 0, gyros = 0, prisms = 0;
+    double speed = 1.0;          // enemy speed multiplier
+    double prism_fire = 4.0;     // seconds between Prism shots
+    double crate_chance = 0.0;   // chance per second a bonus Crate drifts across
+    int total() const { return cubes + frames + spikers + hexes + gyros + prisms; }
+};
+
+WavePlan wave_plan(int wave);
+
+double kind_radius(Kind k, int size);
+int kind_points(Kind k, int size);
+bool kind_counts_for_wave(Kind k);
+
+// Palette slots. The renderer turns these into colours.
+enum Pal { kWhite, kGreen, kRed, kBlue, kCyan, kYellow, kOrange, kPalCount };
+int kind_color(Kind k);
+
+// Timing and scoring knobs for the added retro-arcade rules.
+inline constexpr double kIntroTime = 2.0;       // "WAVE N" before the enemies arrive
+inline constexpr double kRestTime = 1.4;        // quiet beat after a clear
+inline constexpr int kGrazePoints = 25;
+inline constexpr double kGrazeBand = 22.0;      // extra reach beyond touching, world units
+inline constexpr double kComboWindow = 1.6;     // seconds to kill every piece of a split
+inline constexpr double kChainWindow = 4.0;     // seconds between combos to keep a chain
+inline constexpr long kComboBase = 50;          // x chain level
+inline constexpr int kMaxChain = 5;
+inline constexpr double kShakeDecay = 1.6;      // trauma per second
+inline constexpr double kCrateTip = 3.5;        // seconds the first-crate tip shows
+
+// Chance that a bonus crate is the rare gold extra-life crate.
+double life_crate_chance(int wave);
+// Hit rate bonus at the end of a wave (0 if fewer than 8 shots were fired).
+int accuracy_percent(long shots, long hits);
+long accuracy_bonus(long shots, long hits);
+
+inline constexpr int kStartLives = 3;
+inline constexpr int kMaxLives = 9;
+inline constexpr long kExtraLifeEvery = 10000;
+inline constexpr int kMaxPlayerBullets = 5;
+inline constexpr double kShipRadius = 14.0;
+
+class Game {
+public:
+    Game(double world_w, double world_h, uint64_t seed);
+
+    void step(const Input &in);  // one kStep
+
+    // Setup helpers (tests, the attract demo).
+    void start_wave(int wave);
+    void clear_enemies() { enemies_.clear(); }
+    void add_enemy(const Enemy &e) { enemies_.push_back(e); }
+    void add_bullet(const Bullet &b) { bullets_.push_back(b); }
+    Enemy make_enemy(Kind k, int size, Vec2 pos, Vec2 vel);
+    void set_invulnerable(double s) { invuln_ = s; }
+    void set_phase(Phase p) { phase_ = p; }
+    void spawn_crate();                 // a bonus crate drifts in (maybe the gold one)
+    void add_shake(double trauma);
+    void set_wave_tally(long shots, long hits) { wave_shots_ = shots; wave_hits_ = hits; }  // tests
+
+    // Rules exposed for tests.
+    void add_score(long points);
+    void destroy_enemy(size_t index);  // splits / releases children, scores
+    void lose_ship();
+
+    // State.
+    Phase phase() const { return phase_; }
+    double phase_time() const { return phase_t_; }
+    long score() const { return score_; }
+    int lives() const { return lives_; }
+    int wave() const { return wave_; }
+    double shield() const { return shield_; }
+    bool shield_on() const { return shield_on_; }
+    double invulnerable() const { return invuln_; }
+    double world_w() const { return w_; }
+    double world_h() const { return h_; }
+    const Ship &ship() const { return ship_; }
+    Ship &ship_mut() { return ship_; }
+    const std::vector<Enemy> &enemies() const { return enemies_; }
+    const std::vector<Bullet> &bullets() const { return bullets_; }
+    const std::vector<Shard> &shards() const { return shards_; }
+    const std::vector<Ring> &rings() const { return rings_; }
+    const std::vector<Debris> &debris() const { return debris_; }
+    const std::vector<Spark> &sparks() const { return sparks_; }
+    const std::vector<Popup> &popups() const { return popups_; }
+    const std::vector<Kind> &new_kinds() const { return new_kinds_; }
+    const ClearTally &tally() const { return tally_; }
+    double shake() const { return shake_; }  // 0..1 trauma, decays on its own
+    double warp() const;                     // 0..1 starfield streak between waves
+    int chain() const { return chain_; }
+    int tip() const { return tip_; }         // 0 none, 1 crate, 2 gold crate
+    double tip_time() const { return tip_t_; }
+    long graze_total() const { return graze_total_; }
+    const std::vector<Event> &events() const { return events_; }
+    int enemies_left() const;  // enemies that must die to clear the wave
+    long hits() const { return hits_; }
+    long shots() const { return shots_; }
+    double play_time() const { return play_time_; }
+    void resize(double w, double h);
+
+private:
+    void spawn_wave_enemies();
+    void update_ships(const Input &in);
+    void update_enemies();
+    void update_bullets();
+    void collide();
+    void burst(Vec2 at, Vec2 vel, int color, int count, double size, double speed = 1.0);
+    bool center_clear() const;
+    void place_ship_at_center();
+    void fire();
+    void clear_wave();
+    void graze();
+    void spark(Vec2 at, int color, int count = 7, double reach = 18.0);
+    void debris(Vec2 at, Vec2 vel, int color, int count, double len);
+    void popup(Vec2 at, PopupKind kind, long value, int chain = 0);
+    void family_kill(const Enemy &dead);
+    WavePlan plan_{};
+
+    double w_, h_;
+    Rng rng_;
+    Phase phase_ = Phase::WaveIntro;
+    double phase_t_ = 0.0;
+    long score_ = 0;
+    long next_extra_ = kExtraLifeEvery;
+    int lives_ = kStartLives;
+    int wave_ = 0;
+    double shield_ = 1.0;
+    bool shield_on_ = false;
+    double invuln_ = 0.0;
+    bool fire_held_ = false;
+    double crate_timer_ = 0.0;
+    long hits_ = 0, shots_ = 0;
+    double play_time_ = 0.0;
+
+    Ship ship_{};
+
+    std::vector<Enemy> enemies_;
+    std::vector<Bullet> bullets_;
+    std::vector<Shard> shards_;
+    std::vector<Ring> rings_;
+    std::vector<Debris> debris_;
+    std::vector<Spark> sparks_;
+    std::vector<Popup> popups_;
+    std::vector<Event> events_;
+
+    struct Family {
+        int id = 0;
+        int size = 0;
+        int kills = 0;
+        double first_t = 0.0;
+        bool done = false;
+    };
+    std::vector<Family> families_;
+    int next_family_ = 1;
+    int chain_ = 0;
+    double chain_t_ = -1000.0;
+    double shake_ = 0.0;
+    long wave_shots_ = 0, wave_hits_ = 0;
+    ClearTally tally_{};
+    std::array<bool, kKindCount> seen_{};
+    std::vector<Kind> new_kinds_;
+    int tip_ = 0;
+    double tip_t_ = 0.0;
+    bool seen_crate_ = false, seen_life_crate_ = false;
+    long graze_total_ = 0;
+};
+
+// Simple pilot for the title-screen attract demo and the UI self-test:
+// turn toward the closest threat, shoot, and shield when something is close.
+Input autopilot(const Game &g, double t);
+
+}  // namespace space

@@ -1,0 +1,5 @@
+/build*/
+/packaging/debs/
+/packaging/src/
+/packaging/deck-out/
+*.tmp
