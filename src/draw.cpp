@@ -2161,7 +2161,8 @@ void draw_app(cairo_t *cr, int wpx, int hpx, const App &app, const DrawOptions &
     case Screen::Ending: story_screen(cr, wpx, hpx, app, opt, true); break;
     case Screen::Demo:
         if (app.demo()) {
-            draw_game(cr, wpx, hpx, *app.demo(), opt, true);
+            if (opt.lerp < 1.0 && app.game_advanced()) draw_game(cr, wpx, hpx, app.demo()->interpolated(opt.lerp), opt, true);
+            else draw_game(cr, wpx, hpx, *app.demo(), opt, true);
             demo_captions(cr, wpx, hpx, *app.demo(), opt);
         }
         break;
@@ -2173,7 +2174,10 @@ void draw_app(cairo_t *cr, int wpx, int hpx, const App &app, const DrawOptions &
             entry_screen(cr, wpx, hpx, app, opt);
             break;
         }
-        if (app.game()) draw_game(cr, wpx, hpx, *app.game(), opt, true);
+        if (app.game()) {
+            if (opt.lerp < 1.0 && app.game_advanced()) draw_game(cr, wpx, hpx, app.game()->interpolated(opt.lerp), opt, true);
+            else draw_game(cr, wpx, hpx, *app.game(), opt, true);
+        }
         if (app.screen() == Screen::Pause) dim(cr, wpx, hpx, 0.62);
         if (app.screen() == Screen::GameOver) dim(cr, wpx, hpx, std::min(0.5, app.screen_time() * 0.4));
         break;

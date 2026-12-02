@@ -387,6 +387,7 @@ void App::tick(const Pad &pad)
         demo_t_ += kStep;
         if (demo_) {
             demo_->step(autopilot(*demo_, demo_t_));
+            game_advanced_ = true;
             if (demo_->phase() == Phase::GameOver && demo_->phase_time() > 2.0) demo_t_ = kDemoTime;
         }
         // Any button, key or stick push leaves the demo.

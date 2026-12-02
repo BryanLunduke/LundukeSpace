@@ -1132,8 +1132,64 @@ void Game::clear_wave()
     phase_t_ = 0.0;
 }
 
+namespace {
+
+// Between where a thing began the step and where it is; a jump (a wrap is not
+// one, a respawn or warp is) shows where it is.
+Vec2 pose_between(Vec2 prev, Vec2 pos, double back, double w, double h)
+{
+    const Vec2 d = torus_delta(prev, pos, w, h);
+    if (d.x * d.x + d.y * d.y > 120.0 * 120.0) return pos;
+    const Vec2 p = pos - d * back;
+    const bool inside = pos.x >= 0 && pos.x < w && pos.y >= 0 && pos.y < h;
+    return inside ? wrap_point(p, w, h) : p;  // a saucer leaving the field stays off it
+}
+
+}  // namespace
+
+Game Game::interpolated(double alpha) const
+{
+    Game g = *this;
+    const double back = 1.0 - std::clamp(alpha, 0.0, 1.0);
+    if (back <= 0.0) return g;
+    const double t = back * dt_;
+    if (g.ship_.has_prev) {
+        g.ship_.pos = pose_between(ship_.prev_pos, ship_.pos, back, w_, h_);
+        g.ship_.angle = ship_.angle - angle_diff(ship_.prev_angle, ship_.angle) * back;
+    }
+    for (auto &e : g.enemies_) {
+        if (e.has_prev) e.pos = pose_between(e.prev_pos, e.pos, back, w_, h_);
+        e.rx -= e.vrx * t;
+        e.ry -= e.vry * t;
+        e.rz -= e.vrz * t;
+    }
+    for (auto &b : g.bullets_)
+        if (b.has_prev) b.pos = pose_between(b.prev_pos, b.pos, back, w_, h_);
+    for (auto &d : g.debris_) {
+        d.pos = wrap_point(d.pos - d.vel * t, w_, h_);
+        d.angle -= d.spin * t;
+    }
+    for (auto &s : g.shards_) {
+        s.pos = wrap_point(s.pos - s.vel * t, w_, h_);
+        s.angle -= s.spin * t;
+    }
+    return g;
+}
+
 void Game::step(const Input &in)
 {
+    // Where everything began this step, for drawing between steps.
+    ship_.prev_pos = ship_.pos;
+    ship_.prev_angle = ship_.angle;
+    ship_.has_prev = true;
+    for (auto &e : enemies_) {
+        e.prev_pos = e.pos;
+        e.has_prev = true;
+    }
+    for (auto &b : bullets_) {
+        b.prev_pos = b.pos;
+        b.has_prev = true;
+    }
     events_.clear();
     event_src_.clear();
     fire_edge_ = in.fire && !fire_held_;

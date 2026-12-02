@@ -484,10 +484,14 @@ int main(int argc, char **argv)
     Uint64 last_paint_ns = 0;
     int tw = 0, th = 0;
     double clock = 0.0;
-    auto frame = [&]() {
+    // lerp: how far into the next fixed step this frame falls. repaint false:
+    // nothing on screen moved since the last paint (no step ran and no game is
+    // being drawn between steps), so the window keeps its last picture.
+    auto frame = [&](double lerp = 1.0, bool repaint = true) {
         SDL_GetWindowSizeInPixels(win, &pw, &ph);
         pw = std::max(1, pw);
         ph = std::max(1, ph);
+        if (!repaint && tex && pw == tw && ph == th) return false;
         if (pw != tw || ph != th || !tex) {
             if (tex) SDL_DestroyTexture(tex);
             if (surf) cairo_surface_destroy(surf);
@@ -500,7 +504,8 @@ int main(int argc, char **argv)
         }
         cairo_t *cr = cairo_create(surf);
         DrawOptions opt;
-        opt.time = clock;
+        opt.lerp = app.game_advanced() ? lerp : 1.0;
+        opt.time = clock - (1.0 - opt.lerp) * kStep;
         opt.frame = int(clock / kStep + 0.5);
         // Real time since the last paint, so the afterglow fades at the same speed on any refresh rate.
         const Uint64 now_ns = SDL_GetTicksNS();
@@ -514,6 +519,7 @@ int main(int argc, char **argv)
         SDL_RenderClear(ren);
         SDL_RenderTexture(ren, tex, nullptr, nullptr);
         SDL_RenderPresent(ren);
+        return true;
     };
 
     int status = 0;
@@ -546,7 +552,7 @@ int main(int argc, char **argv)
         bool running = true;
         const bool show_fps = env_on("LUNDUKE_SPACE_FPS");
         Uint64 fps_start = last, paint_ns = 0;
-        int frames = 0;
+        int frames = 0, skipped = 0;
         while (running && !app.quit_requested()) {
             SDL_Event e;
             bool toggle_fs = false;
@@ -596,16 +602,22 @@ int main(int argc, char **argv)
             }
             if (app.sound_on() != was_sound) sound.enable(app.sound_on());
             const Uint64 f0 = SDL_GetTicksNS();
-            frame();
+            const bool lerping = app.game_advanced() && !pacer.stalled();
+            const bool painted = frame(lerping ? pacer.alpha() : 1.0, steps > 0 || lerping || toggle_fs);
+            // Nothing new to show (menus, pause, scores on a display faster than
+            // 60 Hz): sleep until the next step is due instead of repainting.
+            if (!painted) SDL_DelayNS(Uint64(std::max(0.0, (1.0 - pacer.alpha()) * kStep - 0.0005) * 1e9));
             if (show_fps) {
-                // LUNDUKE_SPACE_FPS=1: print frame rate and paint time every 5 s.
+                // LUNDUKE_SPACE_FPS=1: print frame rate, paint time and skipped paints every 5 s.
                 paint_ns += SDL_GetTicksNS() - f0;
                 ++frames;
+                skipped += !painted;
                 if (now - fps_start > 5000000000ULL) {
                     std::cout << "fps " << frames * 1e9 / double(now - fps_start) << "  paint+present ms "
-                              << paint_ns / 1e6 / std::max(1, frames) << "  " << pw << "x" << ph << std::endl;
+                              << paint_ns / 1e6 / std::max(1, frames) << "  repeats " << skipped << "/" << frames << "  " << pw << "x" << ph << std::endl;
                     fps_start = now;
                     frames = 0;
+                    skipped = 0;
                     paint_ns = 0;
                 }
             }

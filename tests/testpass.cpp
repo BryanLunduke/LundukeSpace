@@ -697,4 +697,43 @@ TEST(ls15_non_ascii_data_dir)
     fs::remove_all(dir);
 }
 
+// LS-17: between fixed steps the game is drawn posed between the last two
+// steps, smoothly across a wrap, and never past where things are.
+TEST(ls17_interpolated_pose)
+{
+    Game g(1600, 1000, 7);
+    g.start_wave(1);
+    for (int i = 0; i < 200; ++i) {
+        Input in;
+        in.thrust = true;
+        in.turn = 0.4;
+        in.fire = i % 2 == 0;
+        g.step(in);
+    }
+    const Game a = g.interpolated(1.0), z = g.interpolated(0.0), h = g.interpolated(0.5);
+    CHECK_NEAR(a.ship().pos.x, g.ship().pos.x, 1e-9);
+    CHECK_NEAR(z.ship().pos.x, g.ship().prev_pos.x, 1e-6);
+    CHECK_NEAR(z.ship().angle, g.ship().prev_angle, 1e-9);
+    CHECK_NEAR(h.ship().angle, (g.ship().prev_angle + g.ship().angle) / 2, 1e-9);
+    CHECK(!g.bullets().empty());
+    for (size_t i = 0; i < g.bullets().size(); ++i) {
+        const auto &b = g.bullets()[i];
+        if (!b.has_prev) continue;
+        const Vec2 d = torus_delta(z.bullets()[i].pos, b.pos, 1600, 1000);
+        CHECK(length(d) < 30.0);  // one step of shot travel, not across the field
+    }
+    for (size_t i = 0; i < g.enemies().size(); ++i) CHECK(length(torus_delta(h.enemies()[i].pos, g.enemies()[i].pos, 1600, 1000)) < 20.0);
+    // Across the right edge: halfway is by the edge, not mid-screen.
+    Game w(1600, 1000, 3);
+    w.start_wave(1);
+    w.ship_mut().pos = {1598, 500};
+    w.ship_mut().vel = {240, 0};
+    w.step(Input{});
+    CHECK(w.ship().pos.x < 10);
+    const double hx = w.interpolated(0.5).ship().pos.x;
+    CHECK(hx > 1595 || hx < 5);
+    // The rules are untouched: same score, phase and counts.
+    CHECK(h.score() == g.score() && h.phase() == g.phase() && h.bullets().size() == g.bullets().size());
+}
+
 TEST_MAIN()

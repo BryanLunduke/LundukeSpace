@@ -84,6 +84,10 @@ struct Ship {
     bool thrusting = false;
     double plume = 0.0;  // engine plume 0..1, eases in and out with thrust
     double flare = 0.0;  // seconds left of the flare when thrust is let go
+    // Where the step began (set by Game::step), for drawing between steps.
+    Vec2 prev_pos;
+    double prev_angle = -1.5707963267948966;
+    bool has_prev = false;
 };
 
 struct Enemy {
@@ -102,6 +106,8 @@ struct Enemy {
     int slot = -1;                     // Pod: place around the core
     double aim = 0.0;                  // locked firing angle while a telegraph charges
     double flash = 0.0;                // seconds of hit flash left
+    Vec2 prev_pos;                     // where the step began, for drawing between steps
+    bool has_prev = false;
 };
 
 // A reinforcement gate: opens for kGateTime, then the enemy warps in.
@@ -135,6 +141,8 @@ struct Bullet {
     bool hostile = false;
     int owner = 0;  // reserved; player shots are 0
     bool grazed = false;
+    Vec2 prev_pos;  // where the step began, for drawing between steps
+    bool has_prev = false;
 };
 
 // A line fragment left behind by an explosion.
@@ -285,6 +293,10 @@ public:
     Game(double world_w, double world_h, uint64_t seed);
 
     void step(const Input &in);  // one kStep
+    // A copy posed `alpha` of the way through the last step (0 = where it began,
+    // 1 = as it is), for drawing between fixed steps on a fast display. Moving
+    // things only: rules, timers and scores are those of the current step.
+    Game interpolated(double alpha) const;
 
     // Setup helpers (tests, the attract demo).
     void start_wave(int wave);
