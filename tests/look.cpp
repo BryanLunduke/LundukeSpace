@@ -11,9 +11,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <string>
 #include <vector>
-#include <unistd.h>
 
 using namespace space;
 
@@ -254,8 +254,11 @@ TEST(beam_brightens_corners_and_dims_long_spans)
 
 TEST(beam_setting_is_saved_and_in_the_menu)
 {
-    char tmpl[] = "/tmp/space-look-XXXXXX";
-    const std::string dir = mkdtemp(tmpl);
+    namespace fs = std::filesystem;
+    const fs::path dirp = fs::temp_directory_path() / "lunduke-space-test-look";
+    fs::remove_all(dirp);
+    fs::create_directories(dirp);
+    const std::string dir = dirp.string();
     {
         App app(dir, 1.6);
         CHECK(app.beam());
@@ -288,8 +291,7 @@ TEST(beam_setting_is_saved_and_in_the_menu)
         app.tick(right);
         CHECK(app.beam());
     }
-    std::remove((dir + "/settings.txt").c_str());
-    rmdir(dir.c_str());
+    fs::remove_all(dirp);
 }
 
 TEST(spot_killer_dims_stale_readouts)

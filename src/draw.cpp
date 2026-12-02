@@ -758,9 +758,9 @@ void hud(Lines &L, const View &v, const Game &g, double t, bool motion)
     text(L, v, sec, v.w - 24 - text_width(sec, 11), 46, 11, kCyan, 0.7);
     if (const Enemy *c = g.core()) {
         // Mothership status: name, a segmented hull bar, and the pods still guarding it.
-        const double bw = 380, bx = v.w * 0.5 - bw * 0.5, by = 104;
+        const double bw = 380, bx = v.w * 0.5 - bw * 0.5, by = 114;
         const int pods = g.pods_left();
-        text_center(L, v, boss_name(g.sector()), v.w * 0.5, 90, 12, kOrange, 0.9);
+        text_center(L, v, boss_name(g.sector()), v.w * 0.5, 99, 12, kOrange, 0.9);
         L.add(v.X(bx), v.Y(by), v.X(bx + bw), v.Y(by), kOrange, 0.5);
         L.add(v.X(bx), v.Y(by + 9), v.X(bx + bw), v.Y(by + 9), kOrange, 0.5);
         const int segs = core_hp(g.sector());
@@ -2019,7 +2019,7 @@ void overlay_text(cairo_t *cr, int wpx, int hpx, const App &app, const DrawOptio
         break;
     }
     if (app.screen() == Screen::Play && app.extra_life_flash() > 0 && std::fmod(opt.time, 0.3) < 0.2) {
-        text_center(L, v, "EXTRA SHIP", v.w * 0.5, 110, 20, kGreen);
+        text_center(L, v, "EXTRA SHIP", v.w * 0.5, g && g->boss_active() ? 160 : 110, 20, kGreen);
     }
     L.flush(cr, v.unit, opt.glow);
 }
