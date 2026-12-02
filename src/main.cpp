@@ -55,11 +55,11 @@ struct Sound {
     {
         auto *self = static_cast<Sound *>(user);
         float buf[1024];
-        int want = additional / int(sizeof(float));
+        int want = additional / int(2 * sizeof(float));  // stereo frames
         while (want > 0) {
-            const int n = std::min(want, 1024);
-            self->synth.render(buf, n);
-            SDL_PutAudioStreamData(st, buf, n * int(sizeof(float)));
+            const int n = std::min(want, 512);
+            self->synth.render_stereo(buf, n);
+            SDL_PutAudioStreamData(st, buf, n * int(2 * sizeof(float)));
             want -= n;
         }
     }
@@ -70,7 +70,7 @@ struct Sound {
                 failed = true;
                 return;
             }
-            SDL_AudioSpec spec{SDL_AUDIO_F32, 1, synth.rate()};
+            SDL_AudioSpec spec{SDL_AUDIO_F32, 2, synth.rate()};
             stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, feed, this);
             if (!stream) {
                 failed = true;
@@ -87,6 +87,28 @@ struct Sound {
         if (stream) SDL_DestroyAudioStream(stream);
     }
 };
+
+// Music mood, volumes and the held engine / shield tones for this tick.
+void feed_music(Synth &synth, const App &app)
+{
+    synth.set_volumes(app.music_volume() / 10.0, app.sfx_volume() / 10.0);
+    synth.set_music(app.sound_on() && app.music_volume() > 0);
+    const Game *g = app.game();
+    const bool live = g && (app.screen() == Screen::Play);
+    if (live) {
+        synth.set_mood(mood_of(*g));
+        const Ship &s = g->ship();
+        synth.set_drone(s.alive ? s.plume : 0.0, std::min(1.0, length(s.vel) / 420.0));
+        synth.set_hum(g->shield_on(), g->shield(), g->shield_flash());
+    } else {
+        Mood calm;
+        calm.calm = true;
+        calm.sector = g ? g->sector() : 1;
+        synth.set_mood(calm);
+        synth.set_drone(0, 0);
+        synth.set_hum(false, 0, 0);
+    }
+}
 
 struct Controls {
     SDL_Gamepad *pad = nullptr;
@@ -468,7 +490,9 @@ int main(int argc, char **argv)
                 app.tick(input.step_pad(app));
                 if (app.sound_on() != sound_before) sound.enable(app.sound_on());
                 if (app.sound_on()) {
-                    for (Event ev : app.events()) sound.synth.trigger(ev);
+                    const Game *g = app.screen() == Screen::Play ? app.game() : nullptr;
+                    for (size_t i = 0; i < app.events().size(); ++i) sound.synth.trigger(app.events()[i], g ? event_cue(*g, i) : Cue{});
+                    feed_music(sound.synth, app);
                 }
                 (void)before;
                 acc -= kStep;

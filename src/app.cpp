@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
 #include <fstream>
 #include <sstream>
 
@@ -51,13 +52,18 @@ const char *App::item_label(TitleItem it, bool sound_on, DisplayMode display, bo
     case TitleItem::Sound: return sound_on ? "SOUND: ON" : "SOUND: OFF";
     case TitleItem::Beam: return beam ? "BEAM: XY" : "BEAM: FLAT";
     case TitleItem::Quit: return "QUIT";
+    case TitleItem::Options: return "OPTIONS";
+    case TitleItem::Music: return "MUSIC";
+    case TitleItem::Sfx: return "EFFECTS VOLUME";
+    case TitleItem::Back: return "BACK";
     }
     return "";
 }
 
 App::App(std::string data_dir, double aspect, bool show_quit) : dir_(std::move(data_dir)), world_w_(world_width_for(aspect))
 {
-    items_ = {TitleItem::Play, TitleItem::Scores, TitleItem::Controls, TitleItem::Display, TitleItem::Effects, TitleItem::Sound, TitleItem::Beam};
+    items_ = {TitleItem::Play, TitleItem::Scores, TitleItem::Controls, TitleItem::Options};
+    options_ = {TitleItem::Display, TitleItem::Effects, TitleItem::Beam, TitleItem::Sound, TitleItem::Music, TitleItem::Sfx, TitleItem::Back};
     if (show_quit) items_.push_back(TitleItem::Quit);
     scores_ = HighScores::defaults();
     if (!dir_.empty()) {
@@ -78,6 +84,8 @@ void App::load_settings()
         else if (key == "display") display_ = parse_display(value);
         else if (key == "fx") fx_ = (value != "0" && value != "off" && value != "false");
         else if (key == "beam") beam_ = (value != "0" && value != "off" && value != "false");
+        else if (key == "music") music_vol_ = std::clamp(std::atoi(value.c_str()), 0, 10);
+        else if (key == "sfx") sfx_vol_ = std::clamp(std::atoi(value.c_str()), 0, 10);
     }
 }
 
@@ -89,6 +97,8 @@ void App::save_settings() const
     f << "display " << display_id(display_) << "\n";
     f << "fx " << (fx_ ? 1 : 0) << "\n";
     f << "beam " << (beam_ ? 1 : 0) << "\n";
+    f << "music " << music_vol_ << "\n";
+    f << "sfx " << sfx_vol_ << "\n";
 }
 
 void App::set_aspect(double aspect)
@@ -122,6 +132,42 @@ void App::toggle_motion_fx()
     fx_ = !fx_;
     if (game_) game_->set_cinematic(fx_);
     save_settings();
+}
+
+void App::set_music_volume(int v)
+{
+    music_vol_ = std::clamp(v, 0, 10);
+    save_settings();
+}
+
+void App::set_sfx_volume(int v)
+{
+    sfx_vol_ = std::clamp(v, 0, 10);
+    save_settings();
+}
+
+std::string App::label(TitleItem it) const
+{
+    if (it == TitleItem::Music || it == TitleItem::Sfx) {
+        const int v = it == TitleItem::Music ? music_vol_ : sfx_vol_;
+        return std::string(it == TitleItem::Music ? "MUSIC: " : "EFFECTS: ") + (v == 0 ? std::string("OFF") : std::to_string(v));
+    }
+    return item_label(it, sound_, display_, fx_, beam_);
+}
+
+// Left/right (dir -1/+1) or confirm (dir 0) on an options item.
+void App::adjust_option(TitleItem it, int dir)
+{
+    switch (it) {
+    case TitleItem::Display: cycle_display(dir < 0 ? -1 : 1); break;
+    case TitleItem::Effects: toggle_motion_fx(); break;
+    case TitleItem::Beam: toggle_beam(); break;
+    case TitleItem::Sound: toggle_sound(); break;
+    case TitleItem::Music: set_music_volume(dir == 0 ? (music_vol_ + 1) % 11 : music_vol_ + dir); break;
+    case TitleItem::Sfx: set_sfx_volume(dir == 0 ? (sfx_vol_ + 1) % 11 : sfx_vol_ + dir); break;
+    case TitleItem::Back: if (dir == 0) go(Screen::Title); break;
+    default: break;
+    }
 }
 
 void App::toggle_beam()
@@ -191,20 +237,10 @@ void App::tick(const Pad &pad)
             case TitleItem::Play: start_game(); break;
             case TitleItem::Scores: last_rank_ = -1; go(Screen::Scores); break;
             case TitleItem::Controls: go(Screen::Controls); break;
-            case TitleItem::Display: cycle_display(1); break;
-            case TitleItem::Effects: toggle_motion_fx(); break;
-            case TitleItem::Sound: toggle_sound(); break;
-            case TitleItem::Beam: toggle_beam(); break;
+            case TitleItem::Options: option_ = 0; go(Screen::Options); break;
             case TitleItem::Quit: quit_ = true; break;
+            default: break;
             }
-        } else if ((pad.left || pad.right) && items_[size_t(menu_)] == TitleItem::Sound) {
-            toggle_sound();
-        } else if ((pad.left || pad.right) && items_[size_t(menu_)] == TitleItem::Display) {
-            cycle_display(pad.right ? 1 : -1);
-        } else if ((pad.left || pad.right) && items_[size_t(menu_)] == TitleItem::Effects) {
-            toggle_motion_fx();
-        } else if ((pad.left || pad.right) && items_[size_t(menu_)] == TitleItem::Beam) {
-            toggle_beam();
         } else if (idle_ > kTitleIdle) {
             last_rank_ = -1;
             go(Screen::Scores);
@@ -240,6 +276,17 @@ void App::tick(const Pad &pad)
     case Screen::Controls:
         if (pad.confirm || pad.back) go(Screen::Title);
         break;
+    case Screen::Options: {
+        const int n = int(options_.size());
+        if (pad.up) option_ = (option_ + n - 1) % n;
+        if (pad.down) option_ = (option_ + 1) % n;
+        const TitleItem it = options_[size_t(option_)];
+        if (pad.back) go(Screen::Title);
+        else if (pad.confirm) adjust_option(it, 0);
+        else if (pad.left) adjust_option(it, -1);
+        else if (pad.right) adjust_option(it, 1);
+        break;
+    }
     case Screen::Play:
         if (pad.pause) {
             pause_menu_ = 0;

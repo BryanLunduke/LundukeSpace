@@ -1403,7 +1403,7 @@ void title(cairo_t *cr, int wpx, int hpx, const App &app, const DrawOptions &opt
     const auto &items = app.title_items();
     double y = 410;
     for (size_t i = 0; i < items.size(); ++i) {
-        menu_row(L, v, App::item_label(items[i], app.sound_on(), app.display(), app.motion_fx(), app.beam()), v.w * 0.5, y, 24, int(i) == app.menu_index(), opt.time);
+        menu_row(L, v, app.label(items[i]), v.w * 0.5, y, 24, int(i) == app.menu_index(), opt.time);
         y += 48;
     }
     gallery(L, v, std::max(60.0, v.w * 0.5 - 520), 380, opt.time, int(opt.time / 1.6) % 7);
@@ -1465,6 +1465,47 @@ void scores_screen(cairo_t *cr, int wpx, int hpx, const App &app, const DrawOpti
     L.flush(cr, v.unit, opt.glow);
 }
 
+void options_screen(cairo_t *cr, int wpx, int hpx, const App &app, const DrawOptions &opt)
+{
+    const View v = make_view(wpx, hpx, app.world_w(), kWorldH);
+    stars(cr, v, opt.time);
+    Lines L;
+    text_center(L, v, "OPTIONS", v.w * 0.5, 70, 44, kYellow);
+    const auto &items = app.option_items();
+    double y = 200;
+    for (size_t i = 0; i < items.size(); ++i) {
+        const TitleItem it = items[i];
+        const bool sel = int(i) == app.option_index();
+        menu_row(L, v, app.label(it), v.w * 0.5, y, 24, sel, opt.time);
+        if (it == TitleItem::Music || it == TitleItem::Sfx) {
+            // A ten-step level meter under the row.
+            const int lv = it == TitleItem::Music ? app.music_volume() : app.sfx_volume();
+            const double bw = 240, x0 = v.w * 0.5 - bw * 0.5, by = y + 34;
+            for (int k = 0; k < 10; ++k) {
+                const double x = x0 + k * bw / 10.0 + 3;
+                const bool on = k < lv;
+                L.add(v.X(x), v.Y(by), v.X(x + bw / 10.0 - 6), v.Y(by), on ? (k >= 8 ? kOrange : kGreen) : kBlue, on ? 0.9 : 0.35);
+                if (on) L.add(v.X(x), v.Y(by - 3), v.X(x + bw / 10.0 - 6), v.Y(by - 3), k >= 8 ? kOrange : kGreen, 0.6);
+            }
+            y += 20;
+        }
+        y += 58;
+    }
+    const char *hint = "";
+    switch (items[size_t(app.option_index())]) {
+    case TitleItem::Display: hint = "VECTOR, OR A CRT COLOR / B&W TV FILTER ON TOP"; break;
+    case TitleItem::Effects: hint = "SCREEN SHAKE, FLICKER, JITTER AND CAMERA PUNCH"; break;
+    case TitleItem::Beam: hint = "XY: HOT CORNERS AND DIMMER LONG SPANS   FLAT: EVEN LINES"; break;
+    case TitleItem::Sound: hint = "ALL SOUND ON OR OFF"; break;
+    case TitleItem::Music: hint = "CHIP MUSIC THAT FOLLOWS THE FIGHT (NEEDS SOUND ON)"; break;
+    case TitleItem::Sfx: hint = "EFFECTS, ENGINE AND SHIELD (NEEDS SOUND ON)"; break;
+    default: hint = "BACK TO THE TITLE"; break;
+    }
+    text_center(L, v, hint, v.w * 0.5, kWorldH - 110, 13, kCyan, 0.8);
+    text_center(L, v, "UP / DOWN  CHOOSE      LEFT / RIGHT  CHANGE      B / ESC  BACK", v.w * 0.5, kWorldH - 70, 12, kWhite, 0.6);
+    L.flush(cr, v.unit, opt.glow);
+}
+
 void controls_screen(cairo_t *cr, int wpx, int hpx, const App &app, const DrawOptions &opt)
 {
     const View v = make_view(wpx, hpx, app.world_w(), kWorldH);
@@ -1480,9 +1521,9 @@ void controls_screen(cairo_t *cr, int wpx, int hpx, const App &app, const DrawOp
         {"FIRE", "SPACE / CTRL", "A / X"},
         {"SHIELD", "DOWN / S / SHIFT", "B / L2 / LB"},
         {"PAUSE", "ESC / P", "MENU (START)"},
-        {"SOUND", "M", "TITLE MENU"},
+        {"SOUND", "M", "OPTIONS"},
         {"DISPLAY", "C", "Y"},
-        {"SHAKE/FLICKER", "F", "TITLE MENU"},
+        {"SHAKE/FLICKER", "F", "OPTIONS"},
         {"FULLSCREEN", "F11", "-"},
     };
     const double cx = v.w * 0.5;
@@ -1644,6 +1685,7 @@ void draw_app(cairo_t *cr, int wpx, int hpx, const App &app, const DrawOptions &
     case Screen::Title: title(cr, wpx, hpx, app, opt); break;
     case Screen::Scores: scores_screen(cr, wpx, hpx, app, opt); break;
     case Screen::Controls: controls_screen(cr, wpx, hpx, app, opt); break;
+    case Screen::Options: options_screen(cr, wpx, hpx, app, opt); break;
     case Screen::Demo:
         if (app.demo()) {
             draw_game(cr, wpx, hpx, *app.demo(), opt, true);
@@ -1660,7 +1702,7 @@ void draw_app(cairo_t *cr, int wpx, int hpx, const App &app, const DrawOptions &
         break;
     }
     // Attract and menu screens fade in from black.
-    if (app.screen() == Screen::Title || app.screen() == Screen::Scores || app.screen() == Screen::Controls ||
+    if (app.screen() == Screen::Title || app.screen() == Screen::Scores || app.screen() == Screen::Controls || app.screen() == Screen::Options ||
         app.screen() == Screen::Demo) {
         const double fade = 1.0 - app.screen_time() * (app.screen() == Screen::Demo ? 2.0 : 4.0);
         if (fade > 0.0) dim(cr, wpx, hpx, std::min(1.0, fade));

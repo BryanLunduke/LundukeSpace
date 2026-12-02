@@ -64,13 +64,15 @@ TEST(app_defaults_to_vector)
 TEST(title_menu_cycles_display)
 {
     App app("", 1.6);
-    CHECK(app.title_items()[3] == TitleItem::Display);
+    CHECK(app.title_items()[3] == TitleItem::Options);
     Pad down;
     down.down = true;
     for (int i = 0; i < 3; ++i) app.tick(down);
-    CHECK(app.title_items()[size_t(app.menu_index())] == TitleItem::Display);
     Pad confirm;
     confirm.confirm = true;
+    app.tick(confirm);
+    CHECK(app.screen() == Screen::Options);
+    CHECK(app.option_items()[size_t(app.option_index())] == TitleItem::Display);
     app.tick(confirm);
     CHECK(app.display() == DisplayMode::CrtColor);
     Pad left;

@@ -18,7 +18,7 @@
 
 namespace space {
 
-enum class Screen { Title, Play, Pause, GameOver, Entry, Scores, Controls, Demo };
+enum class Screen { Title, Play, Pause, GameOver, Entry, Scores, Controls, Demo, Options };
 
 // One logic step of input. Menu fields are presses (edges); game is held state.
 struct Pad {
@@ -29,7 +29,8 @@ struct Pad {
     Input game;
 };
 
-enum class TitleItem { Play, Scores, Controls, Display, Effects, Sound, Beam, Quit };
+// Title menu items, and the OPTIONS screen's items (Display .. Back).
+enum class TitleItem { Play, Scores, Controls, Display, Effects, Sound, Beam, Quit, Options, Music, Sfx, Back };
 
 class App {
 public:
@@ -55,6 +56,15 @@ public:
     HighScores &scores_mut() { return scores_; }
     const std::vector<TitleItem> &title_items() const { return items_; }
     int menu_index() const { return menu_; }
+    const std::vector<TitleItem> &option_items() const { return options_; }
+    int option_index() const { return option_; }
+    // Music and effects volume, 0..10 each. Both play only with SOUND on.
+    int music_volume() const { return music_vol_; }
+    int sfx_volume() const { return sfx_vol_; }
+    void set_music_volume(int v);
+    void set_sfx_volume(int v);
+    // The label for an item with the current settings.
+    std::string label(TitleItem it) const;
     int pause_index() const { return pause_menu_; }
     bool sound_on() const { return sound_; }
     DisplayMode display() const { return display_; }
@@ -92,6 +102,10 @@ private:
     HighScores scores_;
     std::vector<TitleItem> items_;
     int menu_ = 0;
+    std::vector<TitleItem> options_;
+    int option_ = 0;
+    int music_vol_ = 6, sfx_vol_ = 8;
+    void adjust_option(TitleItem it, int dir);
     int pause_menu_ = 0;
     bool sound_ = false;
     DisplayMode display_ = DisplayMode::Vector;

@@ -259,13 +259,16 @@ TEST(beam_setting_is_saved_and_in_the_menu)
     {
         App app(dir, 1.6);
         CHECK(app.beam());
-        CHECK(std::find(app.title_items().begin(), app.title_items().end(), TitleItem::Beam) != app.title_items().end());
+        CHECK(std::find(app.option_items().begin(), app.option_items().end(), TitleItem::Beam) != app.option_items().end());
         CHECK(std::string(App::item_label(TitleItem::Beam, false, DisplayMode::Vector, true, true)) == "BEAM: XY");
+        CHECK(app.label(TitleItem::Beam) == "BEAM: XY");
         Pad down;
         down.down = true;
-        while (app.title_items()[size_t(app.menu_index())] != TitleItem::Beam) app.tick(down);
+        while (app.title_items()[size_t(app.menu_index())] != TitleItem::Options) app.tick(down);
         Pad ok;
         ok.confirm = true;
+        app.tick(ok);
+        while (app.option_items()[size_t(app.option_index())] != TitleItem::Beam) app.tick(down);
         app.tick(ok);
         CHECK(!app.beam());
         CHECK(std::string(App::item_label(TitleItem::Beam, false, DisplayMode::Vector, true, false)) == "BEAM: FLAT");
@@ -275,11 +278,13 @@ TEST(beam_setting_is_saved_and_in_the_menu)
         CHECK(!app.beam());
         Pad right;
         right.right = true;
-        while (app.title_items()[size_t(app.menu_index())] != TitleItem::Beam) {
-            Pad d;
-            d.down = true;
-            app.tick(d);
-        }
+        Pad d;
+        d.down = true;
+        while (app.title_items()[size_t(app.menu_index())] != TitleItem::Options) app.tick(d);
+        Pad ok;
+        ok.confirm = true;
+        app.tick(ok);
+        while (app.option_items()[size_t(app.option_index())] != TitleItem::Beam) app.tick(d);
         app.tick(right);
         CHECK(app.beam());
     }

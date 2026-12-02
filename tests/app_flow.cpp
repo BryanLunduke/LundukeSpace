@@ -39,8 +39,11 @@ TEST(sound_starts_off_and_toggles)
     CHECK(!app.sound_on());
     Pad down;
     down.down = true;
-    for (int i = 0; i < 5; ++i) app.tick(down);
-    CHECK(app.title_items()[size_t(app.menu_index())] == TitleItem::Sound);
+    for (int i = 0; i < 3; ++i) app.tick(down);
+    app.tick(press_confirm());  // OPTIONS
+    CHECK(app.screen() == Screen::Options);
+    for (int i = 0; i < 3; ++i) app.tick(down);
+    CHECK(app.option_items()[size_t(app.option_index())] == TitleItem::Sound);
     app.tick(press_confirm());
     CHECK(app.sound_on());
     Pad left;

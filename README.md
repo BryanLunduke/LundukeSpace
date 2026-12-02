@@ -57,13 +57,25 @@ Scoring extras, all built on the same verbs (turn, thrust, fire, shield):
 | Fire | Space, Ctrl | A, X |
 | Shield | Down, S, Shift | B, L2, LB |
 | Pause | Esc, P | Menu (Start) |
-| Sound on/off | M | Title menu |
-| Display (Vector / CRT Color TV / CRT B&W TV) | C | Y, or the title menu |
-| Shake and flicker on/off | F | Title menu |
-| Beam look (XY / flat) | | Title menu |
+| Sound on/off | M | OPTIONS |
+| Display (Vector / CRT Color TV / CRT B&W TV) | C | Y, or OPTIONS |
+| Shake and flicker on/off | F | OPTIONS |
+| Beam look (XY / flat) | | OPTIONS |
+| Music and effects volume | | OPTIONS |
 | Fullscreen | F11 | |
 
-Sound is a few synthesized beeps and starts **off**. The picture is clean
+Settings live on the title menu's **OPTIONS** screen.
+
+Sound is fully synthesized (nothing is loaded) and starts **off**; turning
+SOUND on also starts the music. Effects are panned left/right by where they
+happen on screen and pitch-shift (Doppler) with how fast the source moves
+toward or away from the ship. Thrusting plays an engine drone and holding the
+shield a hum that flares when it is hit. The music is a four-channel chip
+score in the spirit of the Atari POKEY (pulse bass, square arpeggio, triangle
+lead, polynomial-noise drums): every sector has its own key and chord
+progression, the tempo and the busier channels and drums rise with the
+threat, a mothership gets its own ostinato and the last ship an alarm motif.
+Music and effects have separate volumes (0-10, saved). The picture is clean
 vector by default. Optional CRT Color TV and CRT B&W TV filters are a
 full-screen post-process (the same approach and parameters as Lunduke
 Video's CRT shaders), applied to the already-drawn vector frame. No image
@@ -77,14 +89,14 @@ Look: phosphor afterglow trails, screen shake and line debris on explosions,
 impact sparks, a crackling shield when it runs low, a hyperspace starfield
 between waves, subtle per-object intensity flicker, beam jitter and brighter
 fast movers, and a colour-cycling title. For accessibility the **Shake /
-flicker** option (F, or the title menu) turns off screen shake, flicker,
+flicker** option (F, or OPTIONS) turns off screen shake, flicker,
 beam jitter, the crackle flashing and the CRT brightness flicker. The
 afterglow stays because it is a fade, not a flash. The choice is saved.
 
 Beam: the default **XY** beam look imitates a real vector monitor's single
 beam. Long, fast spans draw thinner and dimmer, short strokes thicker and
 hotter, and every corner and end point, where the beam stops for a moment,
-gets a hot dot. **BEAM: FLAT** (title menu, saved) draws even strokes. The
+gets a hot dot. **BEAM: FLAT** (OPTIONS, saved) draws even strokes. The
 ship has an engine plume that grows with thrust, runs hotter with speed and
 flares when you let go. Holding the shield shows a turning geodesic cage that
 flashes when it is hit. When a Cube or Frame splits, its glowing core tears in

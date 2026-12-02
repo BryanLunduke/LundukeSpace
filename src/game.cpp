@@ -457,7 +457,7 @@ void Game::update_boss(Enemy &core)
     if (before >= kCoreTelegraph && core.timer < kCoreTelegraph) {
         const Vec2 d = torus_delta(core.pos, ship_.pos, w_, h_);
         core.aim = std::atan2(d.y, d.x);
-        events_.push_back(Event::Charge);
+        emit(Event::Charge, core.pos, core.vel);
     }
     if (core.timer <= 0.0) {
         const int shots = exposed ? 7 : 3;
@@ -471,7 +471,7 @@ void Game::update_boss(Enemy &core)
             b.hostile = true;
             bullets_.push_back(b);
         }
-        events_.push_back(Event::EnemyShot);
+        emit(Event::EnemyShot, core.pos, core.vel);
         core.timer = exposed ? 2.1 : 3.6;
     }
 }
@@ -492,7 +492,7 @@ void Game::open_gate()
         }
     }
     gates_.push_back(gt);
-    events_.push_back(Event::WarpIn);
+    emit(Event::WarpIn, gt.pos, {0, 0});
 }
 
 // A shot on a part that takes several hits: it flashes and sparks.
@@ -503,7 +503,7 @@ void Game::hit_part(size_t index, Vec2 at)
     e.flash = 0.1;
     spark(at, kYellow, 8, 20);
     add_shake(0.06);
-    events_.push_back(Event::HitSmall);
+    emit(Event::HitSmall, at, e.vel);
 }
 
 int Game::enemies_left() const
@@ -551,10 +551,10 @@ void Game::destroy_enemy(size_t index)
     ++hits_;
     add_score(kind_points(dead.kind, dead.size));
     const bool large = dead.radius >= 30;
-    events_.push_back(large ? Event::HitLarge : Event::HitSmall);
+    emit(large ? Event::HitLarge : Event::HitSmall, dead.pos, dead.vel);
     if (dead.kind == Kind::Crate) {
         shield_ = 1.0;
-        events_.push_back(Event::CrateCaught);
+        emit(Event::CrateCaught, dead.pos, dead.vel);
         if (dead.size >= 2) {
             if (lives_ < kMaxLives) {
                 ++lives_;
@@ -570,7 +570,7 @@ void Game::destroy_enemy(size_t index)
     if (dead.kind == Kind::Core) {
         // The mothership goes: a long, layered explosion, a big camera punch and slow motion.
         add_score(kind_points(Kind::Core, 1) * long(sector() - 1));
-        events_.push_back(Event::BossDown);
+        emit(Event::BossDown, dead.pos, dead.vel);
         for (int i = 0; i < 4; ++i) rings_.push_back({dead.pos, -0.12 * i, 0.7 + 0.25 * i, dead.radius * (2.2 + 1.1 * i), i % 2 ? kYellow : kOrange});
         debris(dead.pos, dead.vel, kOrange, 14, dead.radius * 0.9);
         debris(dead.pos, dead.vel, kRed, 8, dead.radius * 0.7);
@@ -581,7 +581,7 @@ void Game::destroy_enemy(size_t index)
         slow_t_ = kSlowTime;
         bullets_.erase(std::remove_if(bullets_.begin(), bullets_.end(), [](const Bullet &b) { return b.hostile; }), bullets_.end());
     } else if (dead.kind == Kind::Pod) {
-        events_.push_back(Event::PodDown);
+        emit(Event::PodDown, dead.pos, dead.vel);
         rings_.push_back({dead.pos, 0.0, 0.5, dead.radius * 2.6, kOrange});
         add_shake(0.22);
         punch(dead.pos, 0.07);
@@ -853,7 +853,7 @@ void Game::update_enemies()
                     b.life = 2.2;
                     b.hostile = true;
                     bullets_.push_back(b);
-                    events_.push_back(Event::EnemyShot);
+                    emit(Event::EnemyShot, e.pos, e.vel);
                 }
                 e.aim = std::nan("");
             }
@@ -902,7 +902,7 @@ void Game::update_bullets()
                     if (e.kind == Kind::Core && pods_left() > 0) {
                         // The core is shielded until every pod is gone.
                         spark(b.pos, kCyan, 6, 16);
-                        events_.push_back(Event::BossShield);
+                        emit(Event::BossShield, b.pos, e.vel);
                     } else if (e.hp > 1) {
                         hit_part(i, b.pos);
                     } else {
@@ -1035,6 +1035,7 @@ void Game::clear_wave()
 void Game::step(const Input &in)
 {
     events_.clear();
+    event_src_.clear();
     const bool fire_edge = in.fire && !fire_held_;
     // Slow motion stretches game time; the punch and slow-mo clocks run in real time.
     dt_ = slow_motion() ? kStep * kSlowFactor : kStep;
@@ -1185,6 +1186,37 @@ void Game::step(const Input &in)
     case Phase::GameOver:
         break;
     }
+}
+
+void Game::emit(Event e, Vec2 pos, Vec2 vel)
+{
+    events_.push_back(e);
+    event_src_.resize(events_.size());
+    event_src_.back() = {pos, vel, true};
+}
+
+EventSource Game::event_source(size_t i) const
+{
+    if (i < event_src_.size() && event_src_[i].positional) return event_src_[i];
+    return {ship_.pos, ship_.vel, false};
+}
+
+double threat_level(const Game &g)
+{
+    // How hot the fight is, 0..1, for the adaptive music.
+    if (g.phase() != Phase::Playing) return 0.0;
+    double t = std::min(1.0, g.enemies_left() / 16.0) * 0.55;
+    int close = 0, shots = 0;
+    for (const auto &e : g.enemies()) {
+        if (e.alive && torus_distance(e.pos, g.ship().pos, g.world_w(), g.world_h()) < 260) ++close;
+    }
+    for (const auto &b : g.bullets()) {
+        if (b.hostile && torus_distance(b.pos, g.ship().pos, g.world_w(), g.world_h()) < 320) ++shots;
+    }
+    t += std::min(0.3, close * 0.1) + std::min(0.2, shots * 0.07);
+    if (g.boss_active()) t = std::max(t, 0.7);
+    if (g.red_alert()) t = std::max(t, 0.6);
+    return std::clamp(t, 0.0, 1.0);
 }
 
 double spot_killer(double age, double t, bool motion)

@@ -102,6 +102,14 @@ struct SplitFlash {
     int color = 0;
 };
 
+// Where a sound came from (for stereo panning and Doppler). Events with no
+// place of their own (wave start, extra life...) report the player's ship.
+struct EventSource {
+    Vec2 pos;
+    Vec2 vel;
+    bool positional = false;
+};
+
 struct Bullet {
     Vec2 pos;
     Vec2 vel;
@@ -241,6 +249,9 @@ inline constexpr double kFlareTime = 0.2;  // engine flare after thrust is relea
 // Fresh values are full bright, stale ones dim to 0.55 (like a vector monitor
 // protecting its tube); with motion on they also breathe very gently.
 double spot_killer(double age, double t, bool motion);
+class Game;
+// How hot the fight is right now, 0 (calm) .. 1 (boss, swarmed), for the music.
+double threat_level(const Game &g);
 constexpr double kSlowFactor = 0.3;
 inline constexpr double kSlowTime = 0.9;  // real seconds
 
@@ -325,6 +336,7 @@ public:
     double tip_time() const { return tip_t_; }
     long graze_total() const { return graze_total_; }
     const std::vector<Event> &events() const { return events_; }
+    EventSource event_source(size_t i) const;
     int enemies_left() const;  // enemies that must die to clear the wave
     long hits() const { return hits_; }
     long shots() const { return shots_; }
@@ -375,6 +387,8 @@ private:
     std::vector<Spark> sparks_;
     std::vector<Popup> popups_;
     std::vector<Event> events_;
+    std::vector<EventSource> event_src_;
+    void emit(Event e, Vec2 pos, Vec2 vel);
 
     struct Family {
         int id = 0;

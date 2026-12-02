@@ -559,10 +559,12 @@ TEST(title_menu_toggles_motion_fx)
     App app("", 1.6);
     Pad down;
     down.down = true;
-    for (int i = 0; i < 4; ++i) app.tick(down);
-    CHECK(app.title_items()[size_t(app.menu_index())] == TitleItem::Effects);
+    for (int i = 0; i < 3; ++i) app.tick(down);
     Pad ok;
     ok.confirm = true;
+    app.tick(ok);  // OPTIONS
+    app.tick(down);
+    CHECK(app.option_items()[size_t(app.option_index())] == TitleItem::Effects);
     app.tick(ok);
     CHECK(!app.motion_fx());
     Pad right;
