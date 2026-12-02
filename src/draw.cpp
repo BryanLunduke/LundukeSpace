@@ -1631,16 +1631,20 @@ void trait_telegraphs(Lines &L, const View &v, const Game &g, double t)
         const double len = std::max(1e-6, length(d));
         const Vec2 u{d.x / len, d.y / len}, perp{-u.y, u.x};
         wrapped(v, c->pos.x, c->pos.y, c->radius * 2, [&](double x, double y) {
+            // Two jagged lips that open wider as the split nears.
             const int n = 7;
-            for (int i = 0; i < n; ++i) {
-                const double s0 = -1.0 + 2.0 * i / n, s1 = -1.0 + 2.0 * (i + 1) / n;
-                const double w0 = (i % 2 ? 1 : -1) * (4.0 + 8.0 * k), w1 = ((i + 1) % 2 ? 1 : -1) * (4.0 + 8.0 * k);
-                const Vec2 p0 = Vec2{x, y} + u * (s0 * c->radius * 1.2) + perp * w0, p1 = Vec2{x, y} + u * (s1 * c->radius * 1.2) + perp * w1;
-                L.add(v.X(p0.x), v.Y(p0.y), v.X(p1.x), v.Y(p1.y), kWhite, 0.5 + 0.5 * k);
+            for (int side = -1; side <= 1; side += 2) {
+                const double gap = side * (2.0 + 7.0 * k);
+                for (int i = 0; i < n; ++i) {
+                    const double s0 = -1.0 + 2.0 * i / n, s1 = -1.0 + 2.0 * (i + 1) / n;
+                    const double w0 = (i % 2 ? 1 : -1) * 7.0 + gap, w1 = ((i + 1) % 2 ? 1 : -1) * 7.0 + gap;
+                    const Vec2 p0 = Vec2{x, y} + u * (s0 * c->radius * 1.3) + perp * w0, p1 = Vec2{x, y} + u * (s1 * c->radius * 1.3) + perp * w1;
+                    L.add(v.X(p0.x), v.Y(p0.y), v.X(p1.x), v.Y(p1.y), kWhite, 0.7 + 0.3 * k);
+                }
             }
             for (int s = -1; s <= 1; s += 2) {
-                const Vec2 hc = Vec2{x, y} + perp * (s * c->radius * 0.5 * k);
-                dashed_ring(L, v, hc.x, hc.y, kCoreRadius * 0.72, 12, t * 2.0 * s, 0.5, kYellow, 0.5 * k);
+                const Vec2 hc = Vec2{x, y} + perp * (s * c->radius * 0.6 * k);
+                dashed_ring(L, v, hc.x, hc.y, kCoreRadius * 0.72, 12, t * 2.0 * s, 0.5, kYellow, 0.3 + 0.6 * k);
             }
         });
     } else if (tr == BossTrait::Seekers && k > 0.0 && g.trait_slot() >= 0) {
