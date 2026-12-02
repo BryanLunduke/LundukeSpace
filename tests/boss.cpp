@@ -54,7 +54,7 @@ TEST(boss_waves_are_sector_ends)
 {
     CHECK(boss_wave(5) && boss_wave(10) && boss_wave(15));
     CHECK(!boss_wave(4) && !boss_wave(6) && !boss_wave(1));
-    CHECK(boss_pods(1) == 4 && boss_pods(2) == 5 && boss_pods(3) == 6);
+    CHECK(boss_pods(1) == 3 && boss_pods(2) == 5 && boss_pods(3) == 6);
     CHECK(boss_pods(20) == 8);
     CHECK(core_hp(2) > core_hp(1));
     CHECK(pod_hp(1) >= 3);
