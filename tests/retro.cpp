@@ -432,11 +432,11 @@ TEST(new_enemy_callouts_name_each_kind_once)
     g.start_wave(2);
     CHECK(g.new_kinds().empty());  // seen already
     g.start_wave(3);
-    CHECK(g.new_kinds().size() == 1 && g.new_kinds()[0] == Kind::Spiker);
+    // Spiker, and the first slow-firing Prism (LS-05: a shooter before the first boss).
+    CHECK(g.new_kinds().size() == 2 && g.new_kinds()[0] == Kind::Spiker && g.new_kinds()[1] == Kind::Prism);
     g.start_wave(6);
-    CHECK(g.new_kinds().size() == 3);  // Hex, Gyro, Prism arrive together
-    CHECK(g.new_kinds()[0] == Kind::Hex);
-    CHECK(g.new_kinds()[2] == Kind::Prism);
+    CHECK(g.new_kinds().size() == 2);  // Hex and Gyro arrive together
+    CHECK(g.new_kinds()[0] == Kind::Hex && g.new_kinds()[1] == Kind::Gyro);
     g.start_wave(7);
     CHECK(g.new_kinds().empty());
 }

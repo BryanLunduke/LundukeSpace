@@ -753,4 +753,44 @@ TEST(ls18_render_size)
     CHECK(render_size(3840, 2160, DisplayMode::CrtColor, true).div == 1);
 }
 
+// LS-19: an enemy you keep shaving pays a graze again after kGrazeRearm.
+TEST(ls19_graze_rearms)
+{
+    Game g(1440, 900, 21);
+    g.set_phase(Phase::Playing);
+    g.clear_enemies();
+    const Vec2 c = g.ship().pos;
+    const double touch = kShipRadius * 0.85 + kind_radius(Kind::Cube, 1) * 0.85;
+    g.add_enemy(g.make_enemy(Kind::Cube, 1, {c.x + touch + kGrazeBand * 0.5, c.y}, {0, 0}));
+    g.add_enemy(g.make_enemy(Kind::Cube, 3, {100, 100}, {0, 0}));  // keeps the wave going
+    g.step(Input{});
+    CHECK(g.graze_total() == kGrazePoints);
+    for (int i = 0; i < int(kGrazeRearm / kStep) - 5; ++i) g.step(Input{});
+    CHECK(g.graze_total() == kGrazePoints);
+    for (int i = 0; i < 10; ++i) g.step(Input{});
+    CHECK(g.graze_total() == 2 * kGrazePoints);
+}
+
+// LS-04 / LS-05: a crate tops the shield up by half; Boss Rush starts with
+// more ships; the first mothership's pods fire slowest.
+TEST(ls04_ls05_rules)
+{
+    Game g(1440, 900, 5);
+    g.set_phase(Phase::Playing);
+    g.clear_enemies();
+    g.set_shield(0.2);
+    g.add_enemy(g.make_enemy(Kind::Crate, 1, {600, 600}, {0, 0}));
+    g.destroy_enemy(0);
+    CHECK_NEAR(g.shield(), 0.7, 1e-9);
+    Game r(1440, 900, 6);
+    r.begin(GameMode::BossRush);
+    CHECK(r.lives() == kBossRushLives);
+    Game e(1440, 900, 6);
+    e.begin(GameMode::Endless);
+    CHECK(e.lives() == kStartLives);
+    CHECK(pod_fire_gap(1) > pod_fire_gap(2) && pod_fire_gap(2) > pod_fire_gap(3));
+    CHECK(pod_fire_gap(30) >= 3.2 - 1e-9);
+    CHECK(enemy_shot_speed(1) == 300.0 && enemy_shot_speed(30) <= 360.0);
+}
+
 TEST_MAIN()

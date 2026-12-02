@@ -16,13 +16,16 @@ Fly one ship, the Kestrel. Rotate, thrust with inertia, fire, and raise the shie
 around the screen edges. Big Cubes and Frames split into two smaller ones,
 Spikers shatter into three hunting Shards, Hexes release two Darts, Gyros
 curve, Prisms shoot back, and a Crate sometimes drifts across for 500 points
-and a full shield. Each wave adds enemies and speed. An extra ship every
-10,000 points. Scores are kept in a local top-ten table.
+and half a shield. Each wave adds enemies and speed. Extra ships at 20,000,
+50,000 and 100,000 points, then every 35,000, up to six in reserve; the
+shield recharges slowly, so it is for the moment, not the whole wave.
+Scores are kept in a local top-ten table.
 
 Scoring extras, all built on the same verbs (turn, thrust, fire, shield):
 
 - **Graze**: fly close past an enemy or a hostile bullet without touching it
-  for +25, once per target. No graze while shielded or just respawned, and
+  for +200: once per bullet, and an enemy pays again two seconds later if
+  you are still shaving it. No graze while shielded or just respawned, and
   none for pieces of a split, hunters or crates.
 - **Split combo**: when Cubes and Frames split, shoot both pieces within 1.6
   seconds for a combo bonus (50 x chain). Chain the combos within 4 seconds
@@ -49,13 +52,14 @@ Scoring extras, all built on the same verbs (turn, thrust, fire, shield):
 - **Modes**: left/right on PLAY picks **ENDLESS** (the classic run),
   **SCORE ATTACK** (three minutes, plus 10 seconds per wave cleared; the
   clock stops between waves), **GAUNTLET** (waves 1-10 and two motherships)
-  or **BOSS RUSH** (the first four motherships back to back). Each mode keeps
+  or **BOSS RUSH** (the first four motherships back to back, starting with
+  five ships). Each mode keeps
   its own high-score table.
-- **Story**: a skippable vector intro plays before the first game of a
-  session, each time the game is started (and in the attract loop). A run that wins its course or downs a
-  mothership ends with a short epilogue scaled to how far you got (after the
-  first one in a session, a run that only downed motherships gets it again
-  for a new best).
+- **Story**: a skippable vector intro plays before the first game each time
+  the game is started (and in the attract loop). A run that wins its course
+  or downs a mothership ends with a short epilogue scaled to how far you got
+  (after the first one in a session, a run that only downed motherships gets
+  it again for a new best).
 - **Mission computer**: a faint instrument strip along the bottom shows the
   sector and its five wave pips (the mothership pip is a hexagon), threat
   pips, hostiles left and the mode's readout (hit rate, time left, course or

@@ -21,7 +21,8 @@ constexpr double kFireGap = 0.12;        // minimum gap between presses
 constexpr double kAutoFire = 0.26;       // gap while the button is held
 constexpr double kShieldRadius = 27.0;
 constexpr double kShieldDrain = 0.5;     // per second while held
-constexpr double kShieldRecharge = 0.09;
+constexpr double kShieldRecharge = 0.08;  // was 0.09 (LS-04)
+constexpr double kCrateShield = 0.5;     // a crate tops the shield up by half, was a full refill (LS-04)
 constexpr double kDyingTime = 1.6;
 constexpr double kRespawnInvuln = 2.5;
 constexpr double kSafeRadius = 170.0;
@@ -46,9 +47,10 @@ WavePlan wave_plan(int wave)
     p.spikers = w >= 3 ? std::min(4, 1 + (w - 3) / 3) : 0;
     p.hexes = w >= 4 ? std::min(3, 1 + (w - 4) / 3) : 0;
     p.gyros = w >= 5 ? std::min(3, 1 + (w - 5) / 4) : 0;
-    p.prisms = w >= 6 ? std::min(3, 1 + (w - 6) / 4) : 0;
+    // One slow-firing Prism from wave 3, so the first boss is not the first shot fired (LS-05).
+    p.prisms = w >= 3 ? std::min(3, 1 + (w - 3) / 3) : 0;
     p.speed = std::min(2.0, 1.0 + 0.06 * (w - 1));
-    p.prism_fire = std::max(1.2, 4.0 - 0.2 * (w - 6));
+    p.prism_fire = std::max(1.2, 4.4 - 0.15 * (w - 3));  // was 4.0 - 0.2 (w - 6) (LS-04, LS-05)
     p.crate_chance = w >= 2 ? std::min(0.05, 0.012 + 0.004 * (w - 2)) : 0.0;
     return p;
 }
@@ -120,6 +122,14 @@ Kind pod_peel(int slot)
     return k[((slot % 3) + 3) % 3];
 }
 bool pod_fires(int slot) { return ((slot % 3) + 3) % 3 != 2; }
+double pod_fire_gap(int sector)
+{
+    const int s = std::max(1, sector);
+    if (s == 1) return 4.4;
+    if (s == 2) return 3.6;
+    return 3.2;  // the old rate from sector 3 on
+}
+double enemy_shot_speed(int sector) { return std::min(360.0, 300.0 + 6.0 * std::max(0, sector - 3)); }
 
 std::string boss_name(int sector)
 {
@@ -250,6 +260,7 @@ void Game::begin(GameMode m)
     won_ = time_up_ = false;
     bosses_down_ = waves_cleared_ = 0;
     attack_left_ = m == GameMode::ScoreAttack ? kAttackTime : 0.0;
+    if (m == GameMode::BossRush) lives_ = std::max(lives_, kBossRushLives);
     start_wave(mode_first_wave(m));
 }
 
@@ -541,19 +552,19 @@ void Game::update_boss(Enemy &core)
         emit(Event::Charge, core.pos, core.vel);
     }
     if (core.timer <= 0.0) {
-        const int shots = exposed ? 7 : 3;
+        const int shots = exposed ? std::min(7, 4 + sector()) : 3;  // the first motherships fan 5 and 6, not 7 (LS-05)
         const double spread = exposed ? 0.95 : 0.5;
         for (int i = 0; i < shots; ++i) {
             const double a = core.aim + spread * (double(i) / (shots - 1) - 0.5);
             Bullet b;
             b.pos = wrap_point(core.pos + from_angle(a) * (core.radius + 6), w_, h_);
-            b.vel = from_angle(a) * (exposed ? 250.0 : 215.0);
+            b.vel = from_angle(a) * ((exposed ? 250.0 : 215.0) * enemy_shot_speed(sector()) / 300.0);
             b.life = 2.6;
             b.hostile = true;
             bullets_.push_back(b);
         }
         emit(Event::EnemyShot, core.pos, core.vel);
-        core.timer = exposed ? 2.1 : 3.6;
+        core.timer = (exposed ? 2.1 : 3.6) * (sector() == 1 ? 1.35 : sector() == 2 ? 1.2 : 1.0);  // and fire slower
     }
 }
 
@@ -605,7 +616,8 @@ void Game::add_score(long points)
             ++lives_;
             events_.push_back(Event::ExtraLife);
         }
-        next_extra_ += kExtraLifeEvery;
+        ++extras_earned_;
+        next_extra_ = extras_earned_ < 3 ? kExtraLifeFirst[extras_earned_] : next_extra_ + kExtraLifeEvery;
     }
 }
 
@@ -634,7 +646,7 @@ void Game::destroy_enemy(size_t index)
     const bool large = dead.radius >= 30;
     emit(large ? Event::HitLarge : Event::HitSmall, dead.pos, dead.vel);
     if (dead.kind == Kind::Crate) {
-        shield_ = 1.0;
+        shield_ = std::min(1.0, shield_ + kCrateShield);
         emit(Event::CrateCaught, dead.pos, dead.vel);
         if (dead.size >= 2) {
             if (lives_ < kMaxLives) {
@@ -927,7 +939,7 @@ void Game::update_enemies()
                 e.aim = std::atan2(d.y, d.x);
             }
             if (e.timer <= 0.0) {
-                e.timer = e.kind == Kind::Pod ? 3.2 + 0.4 * (e.slot % 2) : plan_.prism_fire;
+                e.timer = e.kind == Kind::Pod ? pod_fire_gap(sector()) + 0.4 * (e.slot % 2) : plan_.prism_fire;
                 if (phase_ == Phase::Playing && target(e.pos, &tp)) {
                     if (std::isnan(e.aim)) {
                         const Vec2 d = torus_delta(e.pos, tp, w_, h_);
@@ -936,7 +948,7 @@ void Game::update_enemies()
                     const double a = e.aim + rng_.range(-0.12, 0.12) * (e.kind == Kind::Prism ? 1.0 : 0.4);
                     Bullet b;
                     b.pos = e.pos + from_angle(a) * (e.radius + 4);
-                    b.vel = from_angle(a) * 300.0;
+                    b.vel = from_angle(a) * enemy_shot_speed(sector());
                     b.life = 2.2;
                     b.hostile = true;
                     bullets_.push_back(b);
@@ -959,6 +971,7 @@ void Game::update_enemies()
             e.pos = wrap_point(e.pos + e.vel * dt_, w_, h_);
         }
         e.flash = std::max(0.0, e.flash - dt_);
+        e.graze_wait = std::max(0.0, e.graze_wait - dt_);
     }
     // The pods ride the core's rim, so the whole mothership wraps as one piece.
     if (const Enemy *c = core()) {
@@ -1037,12 +1050,12 @@ void Game::graze()
 {
     if (phase_ != Phase::Playing || !ship_.alive || shield_on_ || invuln_ > 0) return;
     for (auto &e : enemies_) {
-        if (!e.alive || e.grazed) continue;
+        if (!e.alive || e.grazed || e.graze_wait > 0) continue;
         if (e.kind == Kind::Crate || e.kind == Kind::Shard || e.kind == Kind::Dart) continue;  // pickups and hunters
         const double touch = kShipRadius * 0.85 + e.radius * 0.85;
         const double d = torus_distance(ship_.pos, e.pos, w_, h_);
         if (d > touch && d < touch + kGrazeBand) {
-            e.grazed = true;
+            e.graze_wait = kGrazeRearm;
             graze_total_ += kGrazePoints;
             add_score(kGrazePoints);
             popup(ship_.pos + Vec2{0, -28}, PopupKind::Graze, kGrazePoints);
