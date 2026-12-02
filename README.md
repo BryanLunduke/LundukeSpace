@@ -82,6 +82,8 @@ Scoring extras, all built on the same verbs (turn, thrust, fire, shield):
 | Beam look (XY / flat) | | OPTIONS |
 | Music and effects volume | | OPTIONS |
 | Fullscreen | F11 | OPTIONS |
+| Threat HUD (incoming-shot chevrons, aim brackets) on/off | | OPTIONS (on by default) |
+| Steering: ROTATE (default) or POINT (the ship faces the stick) | | OPTIONS |
 
 Every connected gamepad works at once (a docked Steam Deck with a pad
 plugged in, say), and the CONTROLS screen and prompts name the buttons of
@@ -92,6 +94,22 @@ loses focus, is hidden or covered (the Steam overlay), when a pad is
 unplugged, and after a suspend.
 
 Settings live on the **OPTIONS** screen, from the title menu or the pause menu.
+
+With **STEERING: POINT** the ship turns to face whichever stick is pushed
+(on the Steam Deck the right trackpad works as the right stick) at the same
+top turn speed as ROTATE; stick-up no longer thrusts, so thrust with R2, RB
+or D-pad up. The **THREAT HUD** draws a chevron on a faint ring round the ship
+for each hostile shot that will pass close within 0.9 s (red under 0.35 s),
+and brackets with a lead diamond on whatever the nose points at.
+
+Each sector's mothership has one signature move, always signalled at least
+1.2 s ahead and named on its WARNING card: DREADNOUGHT VESTA reverses its
+ring (arrows), HIVE OF KORR splits into two halves at half strength (a
+crack), WARDEN NOX has a mirror image across the wrap that joins every other
+volley (its own sight lines), THE OBSERVER sends a marked pod hunting (a red
+ring and a dashed line, at most two at once), and SOLAR TYRANT warps to a
+marked ring well clear of the ship. CARRIER ARGUS, the first, fights plain
+with three pods.
 
 Sound is fully synthesized (nothing is loaded) and starts **off**; turning
 SOUND on also starts the music. Effects are panned left/right by where they
