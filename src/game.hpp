@@ -375,7 +375,8 @@ private:
     void update_ships(const Input &in);
     void update_enemies();
     void update_bullets();
-    void sweep_bullets();  // drop spent shots (never call inside a loop over bullets_)
+    void sweep_bullets();
+    void switch_phase();  // end of step: phase changes  // drop spent shots (never call inside a loop over bullets_)
     void collide();
     void burst(Vec2 at, Vec2 vel, int color, int count, double size, double speed = 1.0);
     bool center_clear() const;
@@ -457,6 +458,8 @@ private:
     Vec2 punch_at_{};
     double punch_t_ = 10.0, punch_s_ = 0.0;
     bool alerted_ = false;
+    bool wave_start_pending_ = false;
+    bool fire_edge_ = false;
     void spawn_boss();
     void update_boss(Enemy &core);
     void open_gate();

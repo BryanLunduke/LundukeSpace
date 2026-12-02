@@ -67,7 +67,8 @@ TEST(score_attack_runs_on_the_clock)
         g.set_invulnerable(5);
         g.step(Input{});
     }
-    CHECK(std::abs(g.attack_left() - (kAttackTime - 10.0)) < 0.05);
+    // The WAVE 1 intro is between waves: the clock only starts with the play.
+    CHECK(std::abs(g.attack_left() - (kAttackTime - (10.0 - kIntroTime))) < 0.05);
     // Clearing a wave adds time, and the clock stops in the rest beat.
     const double before = g.attack_left();
     clear_now(g);

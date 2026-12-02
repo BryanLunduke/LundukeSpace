@@ -329,7 +329,7 @@ TEST(gold_crate_gives_a_ship_but_not_past_the_cap)
     CHECK(has_event(g, Event::ExtraLife));
     CHECK(g.score() == 500);
     CHECK(g.popups().back().kind == PopupKind::Life);
-    // Full of ships: the crate pays points instead and never spawns gold again.
+    // Full of ships: the crate pays points instead (and gold ones still come).
     Game f = playing(42);
     for (int i = 0; i < 12; ++i) f.add_score(kExtraLifeEvery);
     CHECK(f.lives() == kMaxLives);
@@ -340,11 +340,13 @@ TEST(gold_crate_gives_a_ship_but_not_past_the_cap)
     CHECK(f.lives() == kMaxLives);
     CHECK(f.score() == before + 500 + 1000);
     f.start_wave(8);
+    int gold = 0;
     for (int i = 0; i < 300; ++i) {
         f.clear_enemies();
         f.spawn_crate();
-        CHECK(f.enemies()[0].size == 1);
+        gold += f.enemies()[0].size >= 2;
     }
+    CHECK(gold > 0 && gold < 100);
 }
 
 TEST(first_crate_shows_a_tip_once)

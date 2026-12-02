@@ -265,6 +265,10 @@ void Game::resize(double w, double h)
     for (auto &d : debris_) fix(d.pos);
     for (auto &s : sparks_) fix(s.pos);
     for (auto &pp : popups_) fix(pp.pos);
+    for (auto &gt : gates_) fix(gt.pos);
+    for (auto &r : rings_) fix(r.pos);
+    for (auto &f : split_flashes_) fix(f.pos);
+    fix(punch_at_);
     w_ = w;
     h_ = h;
 }
@@ -293,7 +297,9 @@ void Game::start_wave(int wave)
             new_kinds_.push_back(r.k);
         }
     }
-    events_.push_back(Event::WaveStart);
+    // Reported at the end of the step that runs next (or this one), so a wave started
+    // before the first step (a new game) is heard like every later one.
+    wave_start_pending_ = true;
 }
 
 double Game::warp() const
@@ -362,7 +368,8 @@ void Game::popup(Vec2 at, PopupKind kind, long value, int chain)
 
 void Game::spawn_crate()
 {
-    const bool life = lives_ < kMaxLives && rng_.unit() < life_crate_chance(wave_);
+    // Gold crates come at the ship cap too; there they pay 1000 points instead.
+    const bool life = rng_.unit() < life_crate_chance(wave_);
     const bool from_left = rng_.unit() < 0.5;
     const Vec2 pos{from_left ? -40.0 : w_ + 40.0, rng_.range(h_ * 0.15, h_ * 0.85)};
     Enemy c = make_enemy(Kind::Crate, life ? 2 : 1, {0, 0}, {from_left ? 120.0 : -120.0, rng_.range(-20, 20)});
@@ -965,9 +972,11 @@ void Game::update_bullets()
                 const Enemy &e = enemies_[i];
                 if (!e.alive) continue;
                 if (swept_hit(from, step, e.pos, e.radius, w_, h_)) {
-                    ++wave_hits_;
                     b.life = 0;
-                    if (e.kind == Kind::Core && pods_left() > 0) {
+                    const bool glance = e.kind == Kind::Core && pods_left() > 0;
+                    // Only a shot that does damage, fired in play, counts for the hit rate.
+                    if (!glance && phase_ == Phase::Playing) ++wave_hits_;
+                    if (glance) {
                         // The core is shielded until every pod is gone.
                         spark(b.pos, kCyan, 6, 16);
                         emit(Event::BossShield, b.pos, e.vel);
@@ -1115,15 +1124,16 @@ void Game::step(const Input &in)
 {
     events_.clear();
     event_src_.clear();
-    const bool fire_edge = in.fire && !fire_held_;
+    fire_edge_ = in.fire && !fire_held_;
     // Slow motion stretches game time; the punch and slow-mo clocks run in real time.
     dt_ = slow_motion() ? kStep * kSlowFactor : kStep;
     slow_t_ = std::max(0.0, slow_t_ - kStep);
     punch_t_ += kStep;
     phase_t_ += dt_;
     if (phase_ != Phase::GameOver) play_time_ += dt_;
-    if (mode_ == GameMode::ScoreAttack && phase_ != Phase::GameOver && phase_ != Phase::Rest && phase_ != Phase::Tunnel) {
-        // The clock stops for the rest beat and the jump.
+    if (mode_ == GameMode::ScoreAttack && phase_ != Phase::GameOver && phase_ != Phase::Rest && phase_ != Phase::Tunnel &&
+        phase_ != Phase::WaveIntro) {
+        // The clock stops between waves: the rest beat, the jump and the next wave's intro.
         attack_left_ = std::max(0.0, attack_left_ - dt_);
         if (attack_left_ <= 0.0) {
             time_up_ = true;
@@ -1211,6 +1221,16 @@ void Game::step(const Input &in)
         alerted_ = false;
     }
 
+    switch_phase();
+    if (wave_start_pending_) {
+        wave_start_pending_ = false;
+        events_.push_back(Event::WaveStart);
+    }
+}
+
+void Game::switch_phase()
+{
+    const bool fire_edge = fire_edge_;
     switch (phase_) {
     case Phase::WaveIntro:
         if (phase_t_ >= kIntroTime) {
