@@ -10,6 +10,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <string>
 
 namespace space {
@@ -26,5 +27,10 @@ DisplayMode cycle_display_mode(DisplayMode mode, int dir = 1);
 // the B&W grain, matching Lunduke Video's FRAME uniform (wrapped at 4096).
 // `flicker` false holds the brightness steady (the accessibility setting).
 void crt_apply(std::uint8_t *data, int stride, int width, int height, DisplayMode mode, int frame, bool flicker = true);
+
+// The CRT worker pool, shared with the line renderer: run fn(i) for i in
+// [0, tasks) across the pool (the caller's thread joins in).
+int parallel_size();
+void parallel_for(int tasks, const std::function<void(int)> &fn);
 
 }  // namespace space

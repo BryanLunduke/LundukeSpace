@@ -60,6 +60,7 @@ Scoring extras, all built on the same verbs (turn, thrust, fire, shield):
 | Sound on/off | M | Title menu |
 | Display (Vector / CRT Color TV / CRT B&W TV) | C | Y, or the title menu |
 | Shake and flicker on/off | F | Title menu |
+| Beam look (XY / flat) | | Title menu |
 | Fullscreen | F11 | |
 
 Sound is a few synthesized beeps and starts **off**. The picture is clean
@@ -79,6 +80,19 @@ fast movers, and a colour-cycling title. For accessibility the **Shake /
 flicker** option (F, or the title menu) turns off screen shake, flicker,
 beam jitter, the crackle flashing and the CRT brightness flicker. The
 afterglow stays because it is a fade, not a flash. The choice is saved.
+
+Beam: the default **XY** beam look imitates a real vector monitor's single
+beam. Long, fast spans draw thinner and dimmer, short strokes thicker and
+hotter, and every corner and end point, where the beam stops for a moment,
+gets a hot dot. **BEAM: FLAT** (title menu, saved) draws even strokes. The
+ship has an engine plume that grows with thrust, runs hotter with speed and
+flares when you let go. Holding the shield shows a turning geodesic cage that
+flashes when it is hit. When a Cube or Frame splits, its glowing core tears in
+two and the halves fly into the pieces. Like a vector tube's spot-killer, a
+score or lives readout that has not changed for a while dims slowly (and
+breathes gently with motion effects on), then comes back to full brightness
+when it changes. Lines are drawn in horizontal bands on the CRT worker pool,
+so big frames stay well inside 60 fps.
 
 ## Build
 

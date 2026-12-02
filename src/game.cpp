@@ -745,6 +745,7 @@ void Game::update_ships(const Input &in)
         ship_.pos = {w_ * 0.5, h_ * 0.5};
         ship_.angle += angle_diff(ship_.angle, -kPi * 0.5) * std::min(1.0, 6.0 * dt_);
         ship_.thrusting = true;
+        ship_.plume = 1.0;
         fire_held_ = in.fire;
         return;
     }
@@ -757,6 +758,9 @@ void Game::update_ships(const Input &in)
     }
     if (!can_fly) {
         fire_held_ = in.fire;
+        ship_.thrusting = false;
+        ship_.plume = 0.0;
+        ship_.flare = 0.0;
         return;
     }
     const double turn = clamp(in.turn, -1.0, 1.0);
@@ -773,7 +777,10 @@ void Game::update_ships(const Input &in)
     const double sp = length(ship_.vel);
     if (sp > kMaxSpeed) ship_.vel = ship_.vel * (kMaxSpeed / sp);
     ship_.pos = wrap_point(ship_.pos + ship_.vel * dt_, w_, h_);
+    if (ship_.thrusting && !in.thrust && ship_.plume > 0.3) ship_.flare = kFlareTime;
     ship_.thrusting = in.thrust;
+    ship_.plume = ship_.thrusting ? std::min(1.0, ship_.plume + 9.0 * dt_) : std::max(0.0, ship_.plume - 6.0 * dt_);
+    ship_.flare = std::max(0.0, ship_.flare - dt_);
     ship_.fire_cool = std::max(0.0, ship_.fire_cool - dt_);
     if (want_fire) {
         fire();
@@ -1093,6 +1100,19 @@ void Game::step(const Input &in)
     rings_.erase(std::remove_if(rings_.begin(), rings_.end(), [](const Ring &r) { return r.life >= r.max_life; }), rings_.end());
     enemies_.erase(std::remove_if(enemies_.begin(), enemies_.end(), [](const Enemy &e) { return !e.alive; }), enemies_.end());
 
+    shield_flash_ = std::max(0.0, shield_flash_ - 3.5 * dt_);
+    for (Event e : events_)
+        if (e == Event::ShieldBump) shield_flash_ = 1.0;
+    score_age_ += kStep;
+    lives_age_ += kStep;
+    if (score_ != seen_score_) {
+        seen_score_ = score_;
+        score_age_ = 0.0;
+    }
+    if (lives_ != seen_lives_) {
+        if (seen_lives_ >= 0) lives_age_ = 0.0;
+        seen_lives_ = lives_;
+    }
     if (red_alert() && !alerted_) {
         alerted_ = true;
         events_.push_back(Event::RedAlert);
@@ -1165,6 +1185,14 @@ void Game::step(const Input &in)
     case Phase::GameOver:
         break;
     }
+}
+
+double spot_killer(double age, double t, bool motion)
+{
+    const double fade = std::clamp((age - 2.0) / 5.0, 0.0, 1.0);
+    double a = 1.0 - 0.45 * fade * fade * (3.0 - 2.0 * fade);
+    if (motion) a *= 1.0 - 0.06 * fade * (0.5 + 0.5 * std::sin(t * 0.9));
+    return a;
 }
 
 Input autopilot(const Game &g, double t)

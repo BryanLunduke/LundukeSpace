@@ -29,7 +29,7 @@ struct Pad {
     Input game;
 };
 
-enum class TitleItem { Play, Scores, Controls, Display, Effects, Sound, Quit };
+enum class TitleItem { Play, Scores, Controls, Display, Effects, Sound, Beam, Quit };
 
 class App {
 public:
@@ -44,6 +44,7 @@ public:
     void cycle_display(int dir = 1);
     void set_motion_fx(bool on);
     void toggle_motion_fx();
+    void toggle_beam();
 
     Screen screen() const { return screen_; }
     double screen_time() const { return screen_t_; }
@@ -59,6 +60,8 @@ public:
     DisplayMode display() const { return display_; }
     // Screen shake, flicker and beam jitter (off for accessibility).
     bool motion_fx() const { return fx_; }
+    // XY beam look (dwell-modulated lines); off draws plain even strokes.
+    bool beam() const { return beam_; }
     bool quit_requested() const { return quit_; }
     const std::string &initials() const { return initials_; }
     int entry_pos() const { return entry_pos_; }
@@ -70,7 +73,7 @@ public:
 
     void start_game();
     static double world_width_for(double aspect);
-    static const char *item_label(TitleItem it, bool sound_on, DisplayMode display, bool motion_fx = true);
+    static const char *item_label(TitleItem it, bool sound_on, DisplayMode display, bool motion_fx = true, bool beam = true);
 
 private:
     void go(Screen s);
@@ -93,6 +96,7 @@ private:
     bool sound_ = false;
     DisplayMode display_ = DisplayMode::Vector;
     bool fx_ = true;
+    bool beam_ = true;
     bool quit_ = false;
     std::string initials_ = "AAA";
     int entry_pos_ = 0;

@@ -64,6 +64,8 @@ struct Ship {
     double fire_cool = 0.0;
     bool alive = true;
     bool thrusting = false;
+    double plume = 0.0;  // engine plume 0..1, eases in and out with thrust
+    double flare = 0.0;  // seconds left of the flare when thrust is let go
 };
 
 struct Enemy {
@@ -234,7 +236,12 @@ double attack_charge(const Enemy &e);
 inline constexpr double kGateTime = 1.1;
 int held_back(int wave);
 // Cinematic camera: punch-in zoom on big kills, slow motion on the last blow.
-inline constexpr double kSlowFactor = 0.3;
+inline constexpr double kFlareTime = 0.2;  // engine flare after thrust is released
+// HUD spot-killer: brightness for a readout that last changed `age` seconds ago.
+// Fresh values are full bright, stale ones dim to 0.55 (like a vector monitor
+// protecting its tube); with motion on they also breathe very gently.
+double spot_killer(double age, double t, bool motion);
+constexpr double kSlowFactor = 0.3;
 inline constexpr double kSlowTime = 0.9;  // real seconds
 
 inline constexpr int kStartLives = 3;
@@ -294,6 +301,11 @@ public:
     int sector() const { return sector_of(wave_); }
     const std::vector<Gate> &gates() const { return gates_; }
     const std::vector<SplitFlash> &split_flashes() const { return split_flashes_; }
+    // 1 right after the shield takes a hit, easing to 0 (the lattice flashes).
+    double shield_flash() const { return shield_flash_; }
+    // Seconds since the score / lives last changed (the HUD spot-killer dims stale readouts).
+    double score_age() const { return score_age_; }
+    double lives_age() const { return lives_age_; }
     int reserve() const { return int(reserve_.size()); }  // reinforcements still to come
     const Enemy *core() const;                // the mothership core, if alive
     int pods_left() const;
@@ -390,6 +402,9 @@ private:
     std::vector<Enemy> reserve_;
     double gate_timer_ = 0.0;
     std::vector<SplitFlash> split_flashes_;
+    double shield_flash_ = 0.0, score_age_ = 0.0, lives_age_ = 0.0;
+    long seen_score_ = 0;
+    int seen_lives_ = -1;
     double dt_ = kStep;
     double slow_t_ = 0.0;
     bool cinematic_ = false;
