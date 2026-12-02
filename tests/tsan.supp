@@ -1,0 +1,13 @@
+# ThreadSanitizer suppressions for the system libcairo (LS-33).
+#
+# The renderer draws its line batches in parallel bands (Lines::flush in
+# src/draw.cpp), each band with its own cairo surface and cairo_t, so no
+# cairo object is shared between threads. The distro libcairo is not built
+# with TSan, so TSan cannot see the locking inside cairo's freed-object pools
+# and pixman, and reports races on the pool blocks they hand out again. Every
+# report from the uninstrumented library is of that kind; our own code stays
+# fully checked. Used by meson test when built with -Db_sanitize=thread.
+race:libcairo.so
+race:libpixman-1.so
+called_from_lib:libcairo.so
+called_from_lib:libpixman-1.so

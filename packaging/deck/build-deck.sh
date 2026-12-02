@@ -5,11 +5,18 @@
 #
 #   packaging/deck/build-deck.sh [WORK_DIR]        (default: ./build-deck)
 #
+# For a build that also runs inside the Steam Runtime 3 "sniper" container
+# (glibc 2.31), use packaging/deck/build-sniper.sh, which runs this script
+# inside the sniper SDK with SDL_SYSTEM=1.
+#
 # - SDL3 is built from source with its defaults, so video and audio back
 #   ends (X11, Wayland, PipeWire, Pulse, ALSA) are dlopen'd from SteamOS.
 #   Set SDL_SRC to an unpacked SDL3 source tree to skip the download.
 # - The game is a meson release build with static libstdc++/libgcc.
 # Needs: cmake, meson, ninja, patchelf, curl (unless SDL_SRC is set).
+# - SDL_SYSTEM=1 uses the SDL3 found by pkg-config instead (the sniper SDK's)
+#   and bundles that; without patchelf the RPATH from the link stays
+#   ($ORIGIN/../lib) and the launcher's LD_LIBRARY_PATH finds the rest.
 # - lib/ bundles SDL3, cairo and cairo's own dependencies (RPATH $ORIGIN).
 #   glibc, X11/xcb and graphics drivers come from SteamOS.
 # - steam_input/ holds the Steam Input layouts (gamepad emulation).
@@ -21,7 +28,10 @@ jobs=${JOBS:-4}
 version=$(sed -n "s/^  version: '\(.*\)',/\1/p" "$src/meson.build")
 sdl_version=${SDL_VERSION:-3.2.30}
 
-if [ -z "${SDL_SRC:-}" ]; then
+sdl_system=${SDL_SYSTEM:-0}
+if [ "$sdl_system" = 1 ]; then
+  :
+elif [ -z "${SDL_SRC:-}" ]; then
   SDL_SRC="$work/SDL3-$sdl_version"
   if [ ! -d "$SDL_SRC" ]; then
     curl -fsSL -o "$work/sdl.tar.gz" \
@@ -29,7 +39,7 @@ if [ -z "${SDL_SRC:-}" ]; then
     tar -C "$work" -xzf "$work/sdl.tar.gz"
   fi
 fi
-if [ ! -f "$work/sdl-inst/lib/libSDL3.so.0" ]; then
+if [ "$sdl_system" != 1 ] && [ ! -f "$work/sdl-inst/lib/libSDL3.so.0" ]; then
   cmake -S "$SDL_SRC" -B "$work/sdl-bld" -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX="$work/sdl-inst" -DCMAKE_INSTALL_LIBDIR=lib \
     -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DSDL_STATIC=OFF
@@ -49,7 +59,7 @@ pkg="$work/pkg/LundukeSpace"
 rm -rf "$work/pkg"
 mkdir -p "$pkg/bin" "$pkg/lib" "$pkg/steam_input"
 cp "$work/build/src/lunduke-space" "$pkg/bin/"
-cp -L "$work/sdl-inst/lib/libSDL3.so.0" "$pkg/lib/"
+[ "$sdl_system" = 1 ] || cp -L "$work/sdl-inst/lib/libSDL3.so.0" "$pkg/lib/"
 
 # Bundle the closure of cairo (and anything else not on SteamOS).
 skip='^(linux-vdso|ld-linux|libc\.|libm\.|libdl\.|libpthread\.|librt\.|libgcc_s\.|libstdc\+\+\.|libX|libxcb|libGL|libEGL|libvulkan|libwayland|libdrm|libgbm|libasound|libpulse|libpipewire|libdbus|libsystemd|libudev)'
@@ -60,8 +70,13 @@ LD_LIBRARY_PATH="$work/sdl-inst/lib" ldd "$pkg/bin/lunduke-space" | awk '/=> \//
 done
 # The build-tree binary also carries the SDL build path; the package must
 # only look next to itself.
-patchelf --set-rpath '$ORIGIN/../lib' "$pkg/bin/lunduke-space"
-for f in "$pkg"/lib/*.so*; do patchelf --set-rpath '$ORIGIN' "$f"; done
+if command -v patchelf > /dev/null; then
+  patchelf --set-rpath '$ORIGIN/../lib' "$pkg/bin/lunduke-space"
+  for f in "$pkg"/lib/*.so*; do patchelf --set-rpath '$ORIGIN' "$f"; done
+elif [ "$sdl_system" != 1 ]; then
+  echo "build-deck.sh: patchelf is needed to drop the SDL build path from the RPATH" >&2
+  exit 1
+fi
 
 # Smoke the package as Steam would start it: another cwd, empty HOME,
 # SteamDeck=1, no LD_LIBRARY_PATH from this shell.

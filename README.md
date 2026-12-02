@@ -16,13 +16,16 @@ Fly one ship, the Kestrel. Rotate, thrust with inertia, fire, and raise the shie
 around the screen edges. Big Cubes and Frames split into two smaller ones,
 Spikers shatter into three hunting Shards, Hexes release two Darts, Gyros
 curve, Prisms shoot back, and a Crate sometimes drifts across for 500 points
-and a full shield. Each wave adds enemies and speed. An extra ship every
-10,000 points. Scores are kept in a local top-ten table.
+and half a shield. Each wave adds enemies and speed. Extra ships at 20,000,
+50,000 and 100,000 points, then every 35,000, up to six in reserve; the
+shield recharges slowly, so it is for the moment, not the whole wave.
+Scores are kept in a local top-ten table.
 
 Scoring extras, all built on the same verbs (turn, thrust, fire, shield):
 
 - **Graze**: fly close past an enemy or a hostile bullet without touching it
-  for +25, once per target. No graze while shielded or just respawned, and
+  for +200: once per bullet, and an enemy pays again two seconds later if
+  you are still shaving it. No graze while shielded or just respawned, and
   none for pieces of a split, hunters or crates.
 - **Split combo**: when Cubes and Frames split, shoot both pieces within 1.6
   seconds for a combo bonus (50 x chain). Chain the combos within 4 seconds
@@ -49,11 +52,14 @@ Scoring extras, all built on the same verbs (turn, thrust, fire, shield):
 - **Modes**: left/right on PLAY picks **ENDLESS** (the classic run),
   **SCORE ATTACK** (three minutes, plus 10 seconds per wave cleared; the
   clock stops between waves), **GAUNTLET** (waves 1-10 and two motherships)
-  or **BOSS RUSH** (the first four motherships back to back). Each mode keeps
+  or **BOSS RUSH** (the first four motherships back to back, starting with
+  five ships). Each mode keeps
   its own high-score table.
-- **Story**: a skippable vector intro plays before the first game of a
-  session (and in the attract loop). A run that wins its course or downs a
-  mothership ends with a short epilogue scaled to how far you got.
+- **Story**: a skippable vector intro plays before the first game each time
+  the game is started (and in the attract loop). A run that wins its course
+  or downs a mothership ends with a short epilogue scaled to how far you got
+  (after the first one in a session, a run that only downed motherships gets
+  it again for a new best).
 - **Mission computer**: a faint instrument strip along the bottom shows the
   sector and its five wave pips (the mothership pip is a hexagon), threat
   pips, hostiles left and the mode's readout (hit rate, time left, course or
@@ -66,18 +72,26 @@ Scoring extras, all built on the same verbs (turn, thrust, fire, shield):
 | Action | Keyboard | Gamepad / Steam Deck |
 | --- | --- | --- |
 | Rotate | Left / Right, A / D | Left stick, D-pad |
-| Thrust | Up, W | R2, RB, stick up |
+| Thrust | Up, W | R2, RB, D-pad up, stick pushed straight up |
 | Fire | Space, Ctrl | A, X |
-| Shield | Down, S, Shift | B, L2, LB |
+| Shield | Down, S, Shift | B, L2, LB, D-pad down |
 | Pause | Esc, P | Menu (Start) |
 | Sound on/off | M | OPTIONS |
-| Display (Vector / CRT Color TV / CRT B&W TV) | C | Y, or OPTIONS |
+| Display (Vector / CRT Color TV / CRT B&W TV) | C (in menus) | Y (in menus), or OPTIONS |
 | Shake and flicker on/off | F | OPTIONS |
 | Beam look (XY / flat) | | OPTIONS |
 | Music and effects volume | | OPTIONS |
-| Fullscreen | F11 | |
+| Fullscreen | F11 | OPTIONS |
 
-Settings live on the title menu's **OPTIONS** screen.
+Every connected gamepad works at once (a docked Steam Deck with a pad
+plugged in, say), and the CONTROLS screen and prompts name the buttons of
+the pad pressed last: Xbox, PlayStation (CROSS, CIRCLE...), Switch or Steam
+Deck. The left stick has a round dead zone; it thrusts only when pushed
+within 30 degrees of straight up. The game pauses itself when the window
+loses focus, is hidden or covered (the Steam overlay), when a pad is
+unplugged, and after a suspend.
+
+Settings live on the **OPTIONS** screen, from the title menu or the pause menu.
 
 Sound is fully synthesized (nothing is loaded) and starts **off**; turning
 SOUND on also starts the music. Effects are panned left/right by where they
@@ -152,5 +166,11 @@ The game binary has two headless self-test modes, used by `meson test` and
 by the `windows-smoke` CI job: `LUNDUKE_SPACE_SMOKE=1` (draw title and play
 frames, quit) and `LUNDUKE_SPACE_UI_TEST=1` (drive title, controls, play,
 pause, game over, initials and high scores with scripted input). Neither
-writes scores or settings. `LUNDUKE_SPACE_FPS=1` prints the frame rate every
-five seconds.
+writes scores or settings. `LUNDUKE_SPACE_FPS=1` prints the frame rate, paint
+time and skipped paints every five seconds.
+
+Between the fixed 60 Hz logic steps the game is drawn posed between the last
+two steps, so 120 and 144 Hz displays move smoothly; screens with nothing new
+to show are not repainted. On displays above 2560x1600 (4K and up) the CRT
+modes paint at half size (or less) and the GPU scales the picture up, which
+keeps them at 60 fps; `LUNDUKE_SPACE_CRT_FULLRES=1` paints at full size.

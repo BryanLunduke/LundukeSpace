@@ -8,6 +8,7 @@
 
 #include "app.hpp"
 #include "draw.hpp"
+#include "input.hpp"
 #include "synth.hpp"
 
 #include <SDL3/SDL.h>
@@ -22,6 +23,7 @@
 #include <functional>
 #include <iostream>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -110,68 +112,134 @@ void feed_music(Synth &synth, const App &app)
     }
 }
 
+PadKind kind_of(SDL_Gamepad *pad)
+{
+    if (env_on("SteamDeck")) return PadKind::SteamDeck;
+    switch (SDL_GetGamepadType(pad)) {
+    case SDL_GAMEPAD_TYPE_XBOX360:
+    case SDL_GAMEPAD_TYPE_XBOXONE: return PadKind::Xbox;
+    case SDL_GAMEPAD_TYPE_PS3:
+    case SDL_GAMEPAD_TYPE_PS4:
+    case SDL_GAMEPAD_TYPE_PS5: return PadKind::PlayStation;
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO:
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT:
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT:
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR: return PadKind::Switch;
+    default: return PadKind::Generic;
+    }
+}
+
+RawPad read_pad(SDL_Gamepad *pad)
+{
+    RawPad r;
+    r.lx = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX) / 32767.0;
+    r.ly = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY) / 32767.0;
+    r.lt = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) / 32767.0;
+    r.rt = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) / 32767.0;
+    r.south = SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_SOUTH);
+    r.east = SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_EAST);
+    r.west = SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_WEST);
+    r.north = SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_NORTH);
+    r.lb = SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER);
+    r.rb = SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
+    r.dup = SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_UP);
+    r.ddown = SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_DOWN);
+    r.dleft = SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_LEFT);
+    r.dright = SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_RIGHT);
+    return r;
+}
+
+// Every connected gamepad drives the game at once (a docked Deck with a pad
+// plugged in, or Steam Input's second virtual pad), and the prompts follow
+// the one pressed last.
 struct Controls {
-    SDL_Gamepad *pad = nullptr;
+    std::vector<SDL_Gamepad *> pads;
     Pad edges;            // presses since the last logic step
     double stick_rep = 0; // menu repeat for the stick
     int stick_dir = 0;
+    bool stick_out = false;
 
-    void open_first()
+    void open(SDL_JoystickID id, App &app)
     {
-        if (pad) return;
+        for (SDL_Gamepad *p : pads) {
+            if (SDL_GetGamepadID(p) == id) return;
+        }
+        if (SDL_Gamepad *p = SDL_OpenGamepad(id)) {
+            pads.push_back(p);
+            app.set_pad_kind(kind_of(p));
+        }
+    }
+    void open_all(App &app)
+    {
         int n = 0;
         SDL_JoystickID *ids = SDL_GetGamepads(&n);
-        if (ids && n > 0) pad = SDL_OpenGamepad(ids[0]);
+        for (int i = 0; ids && i < n; ++i) open(ids[i], app);
         SDL_free(ids);
+        if (pads.empty() && env_on("SteamDeck")) app.set_pad_kind(PadKind::SteamDeck);
     }
+    void close_all()
+    {
+        for (SDL_Gamepad *p : pads) SDL_CloseGamepad(p);
+        pads.clear();
+    }
+    ~Controls() { close_all(); }
     void event(const SDL_Event &e, App &app, bool &fullscreen_toggle)
     {
         switch (e.type) {
         case SDL_EVENT_KEY_DOWN: {
             const SDL_Keycode k = e.key.key;
-            edges.any = true;
+            const bool rep = e.key.repeat;
+            // Held keys repeat only as menu moves; a press means a new press.
+            if (!rep) edges.any = true;
             if (k == SDLK_UP || k == SDLK_W) edges.up = true;
             if (k == SDLK_DOWN || k == SDLK_S) edges.down = true;
             if (k == SDLK_LEFT || k == SDLK_A) edges.left = true;
             if (k == SDLK_RIGHT || k == SDLK_D) edges.right = true;
-            if (k == SDLK_RETURN || k == SDLK_KP_ENTER || k == SDLK_SPACE) edges.confirm = true;
-            if (k == SDLK_ESCAPE || k == SDLK_BACKSPACE) edges.back = true;
-            if (k == SDLK_ESCAPE || k == SDLK_P) edges.pause = true;
-            if (!e.key.repeat && k == SDLK_F11) fullscreen_toggle = true;
-            if (!e.key.repeat && k == SDLK_M && app.screen() != Screen::Entry) app.toggle_sound();
-            if (!e.key.repeat && k == SDLK_C && app.screen() != Screen::Entry) app.cycle_display();
-            if (!e.key.repeat && k == SDLK_F && app.screen() != Screen::Entry) app.toggle_motion_fx();
+            if (!rep && (k == SDLK_RETURN || k == SDLK_KP_ENTER || k == SDLK_SPACE)) edges.confirm = true;
+            if (!rep && (k == SDLK_ESCAPE || k == SDLK_BACKSPACE)) edges.back = true;
+            if (!rep && (k == SDLK_ESCAPE || k == SDLK_P)) edges.pause = true;
+            // A tap shorter than a frame still fires once (the held state alone would miss it).
+            if (!rep && (k == SDLK_SPACE || k == SDLK_LCTRL || k == SDLK_RCTRL)) edges.game.fire = true;
+            if (!rep && k == SDLK_F11) fullscreen_toggle = true;
+            if (!rep && k == SDLK_M && app.screen() != Screen::Entry) app.toggle_sound();
+            // The display look changes from the menus only, never mid-run by a stray key.
+            if (!rep && k == SDLK_C && app.screen() != Screen::Entry && app.screen() != Screen::Play) app.cycle_display();
+            if (!rep && k == SDLK_F && app.screen() != Screen::Entry) app.toggle_motion_fx();
             if (app.screen() == Screen::Entry && ((k >= SDLK_A && k <= SDLK_Z) || (k >= SDLK_0 && k <= SDLK_9))) {
                 // In initials entry the letter keys type; W/A/S/D do not move.
-                edges.typed = char(k >= SDLK_A && k <= SDLK_Z ? 'A' + (k - SDLK_A) : '0' + (k - SDLK_0));
+                if (!rep) edges.typed = char(k >= SDLK_A && k <= SDLK_Z ? 'A' + (k - SDLK_A) : '0' + (k - SDLK_0));
                 edges.up = edges.down = edges.left = edges.right = false;
             }
             break;
         }
         case SDL_EVENT_GAMEPAD_ADDED:
-            open_first();
+            open(e.gdevice.which, app);
             break;
         case SDL_EVENT_GAMEPAD_REMOVED:
-            if (pad && SDL_GetGamepadID(pad) == e.gdevice.which) {
-                SDL_CloseGamepad(pad);
-                pad = nullptr;
-                open_first();
-                app.focus_lost();  // pause when the pad drops out
+            for (size_t i = 0; i < pads.size(); ++i) {
+                if (SDL_GetGamepadID(pads[i]) != e.gdevice.which) continue;
+                SDL_CloseGamepad(pads[i]);
+                pads.erase(pads.begin() + long(i));
+                app.focus_lost();  // pause when a pad drops out
+                if (!pads.empty()) app.set_pad_kind(kind_of(pads.back()));
+                break;
             }
             break;
         case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
             edges.any = true;
+            if (SDL_Gamepad *p = SDL_GetGamepadFromID(e.gbutton.which)) app.set_pad_kind(kind_of(p));
             switch (e.gbutton.button) {
             case SDL_GAMEPAD_BUTTON_DPAD_UP: edges.up = true; break;
             case SDL_GAMEPAD_BUTTON_DPAD_DOWN: edges.down = true; break;
             case SDL_GAMEPAD_BUTTON_DPAD_LEFT: edges.left = true; break;
             case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: edges.right = true; break;
-            case SDL_GAMEPAD_BUTTON_SOUTH: edges.confirm = true; break;
+            case SDL_GAMEPAD_BUTTON_SOUTH: edges.confirm = true; edges.game.fire = true; break;
+            case SDL_GAMEPAD_BUTTON_WEST: edges.game.fire = true; break;
             case SDL_GAMEPAD_BUTTON_EAST:
             case SDL_GAMEPAD_BUTTON_BACK: edges.back = true; break;
             case SDL_GAMEPAD_BUTTON_START: edges.pause = true; if (app.screen() != Screen::Play) edges.confirm = true; break;
             case SDL_GAMEPAD_BUTTON_NORTH:
-                if (app.screen() != Screen::Entry) app.cycle_display();
+                if (app.screen() != Screen::Entry && app.screen() != Screen::Play) app.cycle_display();
                 break;
             default: break;
             }
@@ -186,54 +254,45 @@ struct Controls {
         Pad p = edges;
         edges = Pad{};
         const bool *ks = SDL_GetKeyboardState(nullptr);
-        double turn = 0;
-        if (ks[SDL_SCANCODE_LEFT] || ks[SDL_SCANCODE_A]) turn -= 1;
-        if (ks[SDL_SCANCODE_RIGHT] || ks[SDL_SCANCODE_D]) turn += 1;
-        bool thrust = ks[SDL_SCANCODE_UP] || ks[SDL_SCANCODE_W];
-        bool fire = ks[SDL_SCANCODE_SPACE] || ks[SDL_SCANCODE_LCTRL] || ks[SDL_SCANCODE_RCTRL];
-        bool shield = ks[SDL_SCANCODE_DOWN] || ks[SDL_SCANCODE_S] || ks[SDL_SCANCODE_LSHIFT] || ks[SDL_SCANCODE_RSHIFT];
-        if (pad) {
-            const double lx = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX) / 32767.0;
-            const double ly = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY) / 32767.0;
-            const double rt = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) / 32767.0;
-            const double lt = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) / 32767.0;
-            if (std::fabs(lx) > 0.25) turn += (std::fabs(lx) - 0.25) / 0.75 * (lx < 0 ? -1 : 1);
-            if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_LEFT)) turn -= 1;
-            if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_RIGHT)) turn += 1;
-            thrust = thrust || rt > 0.35 || ly < -0.6 || SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER) ||
-                     SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_UP);
-            fire = fire || SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_SOUTH) || SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_WEST);
-            shield = shield || lt > 0.35 || SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_EAST) ||
-                     SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER) ||
-                     SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_DOWN);
-            // Stick as a menu D-pad with repeat.
-            int dir = ly < -0.6 ? -1 : (ly > 0.6 ? 1 : 0);
-            int hdir = lx < -0.6 ? -2 : (lx > 0.6 ? 2 : 0);
-            if (dir == 0) dir = hdir;
+        Input kb;
+        if (ks[SDL_SCANCODE_LEFT] || ks[SDL_SCANCODE_A]) kb.turn -= 1;
+        if (ks[SDL_SCANCODE_RIGHT] || ks[SDL_SCANCODE_D]) kb.turn += 1;
+        kb.thrust = ks[SDL_SCANCODE_UP] || ks[SDL_SCANCODE_W];
+        kb.fire = ks[SDL_SCANCODE_SPACE] || ks[SDL_SCANCODE_LCTRL] || ks[SDL_SCANCODE_RCTRL];
+        kb.shield = ks[SDL_SCANCODE_DOWN] || ks[SDL_SCANCODE_S] || ks[SDL_SCANCODE_LSHIFT] || ks[SDL_SCANCODE_RSHIFT];
+        std::vector<RawPad> raw;
+        raw.reserve(pads.size());
+        for (SDL_Gamepad *g : pads) raw.push_back(read_pad(g));
+        const bool tapped = p.game.fire;
+        p.game = merge_pads(raw, kb);
+        p.game.fire = p.game.fire || tapped;
+        if (!raw.empty()) {
+            // Stick as a menu D-pad with repeat; any push leaves the attract demo.
+            double lx = 0, ly = 0;
+            strongest_stick(raw, &lx, &ly);
+            const bool out = std::hypot(lx, ly) > 0.5;
+            if (out && !stick_out) p.any = true;
+            stick_out = out;
+            const int dir = stick_menu_dir(lx, ly);
+            const bool menu = app.screen() != Screen::Play;
+            auto press = [&] {
+                p.up |= dir == -1;
+                p.down |= dir == 1;
+                p.left |= dir == -2;
+                p.right |= dir == 2;
+            };
             if (dir != stick_dir) {
                 stick_dir = dir;
                 stick_rep = 0.35;
-                if (dir != 0 && app.screen() != Screen::Play) {
-                    p.up |= dir == -1;
-                    p.down |= dir == 1;
-                    p.left |= dir == -2;
-                    p.right |= dir == 2;
-                }
-            } else if (dir != 0 && app.screen() != Screen::Play) {
+                if (dir != 0 && menu) press();
+            } else if (dir != 0 && menu) {
                 stick_rep -= kStep;
                 if (stick_rep <= 0) {
                     stick_rep = 0.12;
-                    p.up |= dir == -1;
-                    p.down |= dir == 1;
-                    p.left |= dir == -2;
-                    p.right |= dir == 2;
+                    press();
                 }
             }
         }
-        p.game.turn = std::max(-1.0, std::min(1.0, turn));
-        p.game.thrust = thrust;
-        p.game.fire = fire;
-        p.game.shield = shield;
         if (app.screen() == Screen::Play) {
             // In play, Space and A are the fire button, not menu confirm.
             p.confirm = false;
@@ -424,37 +483,47 @@ int main(int argc, char **argv)
     Afterglow afterglow;
     Uint64 last_paint_ns = 0;
     int tw = 0, th = 0;
+    const bool crt_full_res = env_on("LUNDUKE_SPACE_CRT_FULLRES");
     double clock = 0.0;
-    auto frame = [&]() {
+    // lerp: how far into the next fixed step this frame falls. repaint false:
+    // nothing on screen moved since the last paint (no step ran and no game is
+    // being drawn between steps), so the window keeps its last picture.
+    auto frame = [&](double lerp = 1.0, bool repaint = true) {
         SDL_GetWindowSizeInPixels(win, &pw, &ph);
         pw = std::max(1, pw);
         ph = std::max(1, ph);
-        if (pw != tw || ph != th || !tex) {
+        // CRT modes on 4K and larger paint smaller and let the GPU scale up (LS-18).
+        const RenderSize rs = render_size(pw, ph, app.display(), crt_full_res);
+        if (!repaint && tex && rs.w == tw && rs.h == th) return false;
+        if (rs.w != tw || rs.h != th || !tex) {
             if (tex) SDL_DestroyTexture(tex);
             if (surf) cairo_surface_destroy(surf);
-            tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, pw, ph);
-            surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, pw, ph);
-            tw = pw;
-            th = ph;
+            tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, rs.w, rs.h);
+            if (tex) SDL_SetTextureScaleMode(tex, SDL_SCALEMODE_LINEAR);
+            surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, rs.w, rs.h);
+            tw = rs.w;
+            th = rs.h;
             app.set_aspect(double(pw) / ph);
             afterglow.reset();
         }
         cairo_t *cr = cairo_create(surf);
         DrawOptions opt;
-        opt.time = clock;
+        opt.lerp = app.game_advanced() ? lerp : 1.0;
+        opt.time = clock - (1.0 - opt.lerp) * kStep;
         opt.frame = int(clock / kStep + 0.5);
         // Real time since the last paint, so the afterglow fades at the same speed on any refresh rate.
         const Uint64 now_ns = SDL_GetTicksNS();
         opt.dt = last_paint_ns ? std::clamp((now_ns - last_paint_ns) / 1e9, 1.0 / 240.0, 0.1) : kStep;
         last_paint_ns = now_ns;
         opt.afterglow = &afterglow;
-        draw_app(cr, pw, ph, app, opt);
+        draw_app(cr, tw, th, app, opt);
         cairo_destroy(cr);
         cairo_surface_flush(surf);
         SDL_UpdateTexture(tex, nullptr, cairo_image_surface_get_data(surf), cairo_image_surface_get_stride(surf));
         SDL_RenderClear(ren);
         SDL_RenderTexture(ren, tex, nullptr, nullptr);
         SDL_RenderPresent(ren);
+        return true;
     };
 
     int status = 0;
@@ -480,32 +549,48 @@ int main(int argc, char **argv)
         std::cout << "smoke ok: " << pw << "x" << ph << " score " << app.game()->score() << "\n";
     } else {
         Controls input;
-        input.open_first();
+        input.open_all(app);
+        app.set_fullscreen_state(fullscreen);
         Uint64 last = SDL_GetTicksNS();
-        double acc = 0.0;
+        FramePacer pacer;
         bool running = true;
         const bool show_fps = env_on("LUNDUKE_SPACE_FPS");
         Uint64 fps_start = last, paint_ns = 0;
-        int frames = 0;
+        int frames = 0, skipped = 0;
         while (running && !app.quit_requested()) {
             SDL_Event e;
             bool toggle_fs = false;
             const bool was_sound = app.sound_on();
             while (SDL_PollEvent(&e)) {
-                if (e.type == SDL_EVENT_QUIT) running = false;
-                if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST) app.focus_lost();
+                switch (e.type) {
+                case SDL_EVENT_QUIT: running = false; break;
+                // Losing the window in any way pauses a run: focus, hidden or covered
+                // (the Steam overlay / quick access menu under gamescope), minimised,
+                // or the system going to sleep.
+                case SDL_EVENT_WINDOW_FOCUS_LOST:
+                case SDL_EVENT_WINDOW_HIDDEN:
+                case SDL_EVENT_WINDOW_MINIMIZED:
+                case SDL_EVENT_WINDOW_OCCLUDED:
+                case SDL_EVENT_WILL_ENTER_BACKGROUND:
+                case SDL_EVENT_DID_ENTER_BACKGROUND: app.focus_lost(); break;
+                default: break;
+                }
                 input.event(e, app, toggle_fs);
             }
+            if (app.take_fullscreen_request()) toggle_fs = true;
             if (toggle_fs) {
                 fullscreen = !fullscreen;
                 SDL_SetWindowFullscreen(win, fullscreen);
                 if (fullscreen) SDL_HideCursor(); else SDL_ShowCursor();
             }
+            app.set_fullscreen_state(fullscreen);
             const Uint64 now = SDL_GetTicksNS();
-            acc += std::min(0.25, (now - last) / 1e9);
+            const int todo = pacer.advance((now - last) / 1e9);
             last = now;
+            // A long gap (resume from suspend, a stall): pause, and run no unseen catch-up.
+            if (pacer.stalled()) app.focus_lost();
             int steps = 0;
-            while (acc >= kStep && steps < 8) {
+            while (steps < todo) {
                 const Screen before = app.screen();
                 const bool sound_before = app.sound_on();
                 app.tick(input.step_pad(app));
@@ -516,22 +601,27 @@ int main(int argc, char **argv)
                     feed_music(sound.synth, app);
                 }
                 (void)before;
-                acc -= kStep;
                 clock += kStep;
                 ++steps;
             }
             if (app.sound_on() != was_sound) sound.enable(app.sound_on());
             const Uint64 f0 = SDL_GetTicksNS();
-            frame();
+            const bool lerping = app.game_advanced() && !pacer.stalled();
+            const bool painted = frame(lerping ? pacer.alpha() : 1.0, steps > 0 || lerping || toggle_fs);
+            // Nothing new to show (menus, pause, scores on a display faster than
+            // 60 Hz): sleep until the next step is due instead of repainting.
+            if (!painted) SDL_DelayNS(Uint64(std::max(0.0, (1.0 - pacer.alpha()) * kStep - 0.0005) * 1e9));
             if (show_fps) {
-                // LUNDUKE_SPACE_FPS=1: print frame rate and paint time every 5 s.
+                // LUNDUKE_SPACE_FPS=1: print frame rate, paint time and skipped paints every 5 s.
                 paint_ns += SDL_GetTicksNS() - f0;
                 ++frames;
+                skipped += !painted;
                 if (now - fps_start > 5000000000ULL) {
                     std::cout << "fps " << frames * 1e9 / double(now - fps_start) << "  paint+present ms "
-                              << paint_ns / 1e6 / std::max(1, frames) << "  " << pw << "x" << ph << std::endl;
+                              << paint_ns / 1e6 / std::max(1, frames) << "  repeats " << skipped << "/" << frames << "  " << pw << "x" << ph << " painted at " << tw << "x" << th << std::endl;
                     fps_start = now;
                     frames = 0;
+                    skipped = 0;
                     paint_ns = 0;
                 }
             }

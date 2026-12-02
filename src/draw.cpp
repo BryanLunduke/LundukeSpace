@@ -3,6 +3,7 @@
 // See COPYING.
 
 #include "draw.hpp"
+#include "input.hpp"
 
 #include "models.hpp"
 #include "stroke_font.hpp"
@@ -83,6 +84,16 @@ void use_theme(int theme)
 
 // Lines grouped by colour and brightness, stroked together with glow.
 bool g_beam = true;  // XY beam modulation (DrawOptions::beam)
+bool g_motion = true;  // shake / flicker on (DrawOptions::motion); off, nothing blinks
+
+// A blinking cue: `hi` for the first `on` seconds of every `period`, else `lo`.
+// With shake and flicker off it holds steady at `hi` (accessibility).
+double blink_a(double t, double period, double on, double lo, double hi = 1.0)
+{
+    if (!g_motion) return hi;
+    return std::fmod(t, period) < on ? hi : lo;
+}
+bool blink_on(double t, double period, double on) { return !g_motion || std::fmod(t, period) < on; }
 const double kBeamAlpha[3] = {1.0, 0.9, 0.6};
 const double kBeamWidth[3] = {1.7, 1.35, 1.05};
 
@@ -518,7 +529,8 @@ void plume(Lines &L, const View &v, const Ship &s, double x, double y, double t,
 void ship(Lines &L, const View &v, const Ship &s, ShipModel which, double t, bool blink, bool motion = true)
 {
     if (!s.alive) return;
-    if (blink && std::fmod(t, 0.2) < 0.08) return;
+    // Respawn protection blinks the ship (with motion effects on; the fuse ring shows it either way).
+    if (blink && !blink_on(t, 0.2, 0.12)) return;
     wrapped(v, s.pos.x, s.pos.y, 60, [&](double x, double y) {
         model(L, v, ship_model(which), 0, 0, s.angle, kShipRadius * 1.15, x, y, speed_alpha(length(s.vel), 0.88, 300.0));
         plume(L, v, s, x, y, t, motion);
@@ -625,9 +637,22 @@ double letterbox_amount(const Game &g);
 // hostiles still out there and the mode's own readout. Not a radar: it
 // never shows where anything is. Pips are filled or hollow so it reads in
 // CRT B&W too.
-void mission_panel(Lines &L, const View &v, const Game &g, double t, bool motion)
+// The strip's smallest text stays at least kStripMinPx tall on screen: on a
+// small screen (Steam Deck, 1280x800) the whole strip scales up around its
+// bottom centre.
+constexpr double kStripMinPx = 14.0;
+double strip_scale(const View &v) { return std::max(1.0, kStripMinPx / (11.0 * v.scale)); }
+
+void mission_panel(Lines &L, const View &v0, const Game &g, double t, bool motion)
 {
     if (g.phase() == Phase::Tunnel) return;
+    View v = v0;
+    {
+        const double k = strip_scale(v0), ax = v0.w * 0.5, ay = v0.h - 20;
+        v.scale = v0.scale * k;
+        v.ox = v0.X(ax) - ax * v.scale;
+        v.oy = v0.Y(ay) - ay * v.scale;
+    }
     const double fade = 1.0 - std::min(1.0, letterbox_amount(g) * 1.5);
     if (fade <= 0.02) return;
     const double cx = v.w * 0.5, y = v.h - 34, hw = 330;
@@ -727,6 +752,13 @@ void hud(Lines &L, const View &v, const Game &g, double t, bool motion)
     const double sa = spot_killer(g.score_age(), t, motion), la = spot_killer(g.lives_age(), t + 1.7, motion);
     text_center(L, v, "SCORE", v.w * 0.5, 18, 16, kYellow, sa);
     text_center(L, v, score_text(g.score()), v.w * 0.5, 44, 40, kYellow, sa);
+    if (g.mode() == GameMode::ScoreAttack) {
+        // The clock sits by the score, big enough to read at a glance.
+        const bool low = g.attack_left() < 20.0;
+        const double tx = v.w * 0.5 + std::max(150.0, text_width(score_text(g.score()), 40) * 0.5 + 40);
+        text(L, v, "TIME", tx, 18, 12, low ? kRed : kCyan, 0.85);
+        text(L, v, clock_text(g.attack_left()), tx, 36, 24, low ? kRed : kYellow, low ? blink_a(t, 0.5, 0.3, 0.55) : 1.0);
+    }
     const int lives = g.lives();
     double x = 34;
     for (int i = 0; i < lives; ++i) {
@@ -771,7 +803,7 @@ void hud(Lines &L, const View &v, const Game &g, double t, bool motion)
             L.add(v.X(x0), v.Y(by + 6.5), v.X(x0 + sw - 3), v.Y(by + 6.5), pods > 0 ? kCyan : kRed, 0.9);
         }
         if (pods > 0) text_center(L, v, "SHIELDED - " + score_text(pods) + " PODS", v.w * 0.5, by + 16, 10, kCyan, 0.8);
-        else text_center(L, v, "CORE EXPOSED", v.w * 0.5, by + 16, 10, kRed, std::fmod(t, 0.5) < 0.32 ? 1.0 : 0.5);
+        else text_center(L, v, "CORE EXPOSED", v.w * 0.5, by + 16, 10, kRed, blink_a(t, 0.5, 0.32, 0.5));
     }
     mission_panel(L, v, g, t, motion);
 }
@@ -869,7 +901,7 @@ void new_enemy_callouts(Lines &L, const View &v, const Game &g, double t, double
     const int n = int(ks.size());
     const double pitch = std::min(280.0, (v.w - 120.0) / n);
     const double y = 560;
-    const bool blink = std::fmod(t, 0.8) < 0.55;
+    const bool blink = blink_on(t, 0.8, 0.55);
     for (int i = 0; i < n; ++i) {
         const double cx = v.w * 0.5 + (i - (n - 1) * 0.5) * pitch;
         const Kind k = ks[size_t(i)];
@@ -1052,7 +1084,7 @@ void banner(Lines &L, const View &v, const Game &g, double t, bool tips)
         L.add(v.X(cx - half - 10), v.Y(ly + 5), v.X(cx - half - reach * 0.7), v.Y(ly + 5), kRed, 0.5 * a);
         L.add(v.X(cx + half + 10), v.Y(ly + 5), v.X(cx + half + reach * 0.7), v.Y(ly + 5), kRed, 0.5 * a);
         if (boss_wave(g.wave())) {
-            const bool on = std::fmod(t, 0.5) < 0.33;
+            const bool on = blink_on(t, 0.5, 0.33);
             text_center(L, v, "WARNING", cx, 372, 34, kRed, on ? a : a * 0.45);
             text_center(L, v, "MOTHERSHIP APPROACHING:  " + boss_name(g.sector()), cx, 424, 16, kOrange, a);
             text_center(L, v, "SHOOT THE PODS TO DROP ITS SHIELD", cx, 456, 12, kCyan, 0.85 * a);
@@ -1072,7 +1104,7 @@ void banner(Lines &L, const View &v, const Game &g, double t, bool tips)
         }
         if (rt > 0.7 && c.accuracy_bonus > 0) {
             text_center(L, v, "ACCURACY BONUS +" + score_text(c.accuracy_bonus), cx, 386, 18, kYellow,
-                        std::fmod(t, 0.3) < 0.2 ? a : a * 0.55);
+                        blink_a(t, 0.3, 0.2, a * 0.55, a));
         }
         if (rt > 0.9 && c.sector_bonus > 0) {
             text_center(L, v, "SECTOR " + score_text(c.sector) + " SECURED  +" + score_text(c.sector_bonus), cx, 430, 22, kOrange, a);
@@ -1085,7 +1117,7 @@ void banner(Lines &L, const View &v, const Game &g, double t, bool tips)
                     0.85 * a);
         if (k * kTunnelTime > kTunnelSkipAfter) text_center(L, v, "FIRE TO SKIP", cx, v.h - 60, 12, kBlue, 0.8 * a);
     } else if (g.phase() == Phase::Respawn) {
-        if (std::fmod(t, 0.6) < 0.4) text_center(L, v, "READY", cx, v.h * 0.5 - 70, 30, kGreen);
+        if (blink_on(t, 0.6, 0.4)) text_center(L, v, "READY", cx, v.h * 0.5 - 70, 30, kGreen);
     } else if (g.phase() == Phase::Playing && tips && g.tip() != 0) {
         const double a = std::min(1.0, g.tip_time() * 3.0) * std::min(1.0, (kCrateTip - g.tip_time()) * 2.0);
         if (g.tip() == 2) {
@@ -1120,7 +1152,7 @@ void safe_ring(Lines &L, const View &v, const Ship &s, double invuln, double t)
     const int n = 24;
     const int shown = int(std::ceil(n * std::min(1.0, invuln / 2.5)));
     const bool urgent = invuln < 0.8;
-    if (urgent && std::fmod(t, 0.16) < 0.08) return;
+    if (urgent && !blink_on(t, 0.16, 0.08)) return;
     wrapped(v, s.pos.x, s.pos.y, 40, [&](double x, double y) {
         for (int i = 0; i < shown; ++i) {
             const double a0 = -kPi * 0.5 + 2 * kPi * i / n, a1 = a0 + 2 * kPi / n * 0.55;
@@ -1244,6 +1276,7 @@ void draw_game(cairo_t *cr, int wpx, int hpx, const Game &g, const DrawOptions &
 {
     g_alert = {0, 0, 0};
     g_beam = opt.beam;
+    g_motion = opt.motion;
     use_theme(sector_theme(g.sector()));
     const View v = make_view(wpx, hpx, g.world_w(), g.world_h());
     // Screen shake moves the playfield (not the HUD); trauma decays inside the game.
@@ -1319,7 +1352,7 @@ void draw_game(cairo_t *cr, int wpx, int hpx, const Game &g, const DrawOptions &
                     L.add(vw.X(x + std::cos(a0) * r), vw.Y(y + std::sin(a0) * r), vw.X(x + std::cos(a1) * r), vw.Y(y + std::sin(a1) * r),
                           kYellow, 0.85);
                 }
-                text_center(L, vw, "1UP", x, y - e.radius * 1.5 - 16, 11, kYellow, std::fmod(opt.time, 0.5) < 0.35 ? 1.0 : 0.5);
+                text_center(L, vw, "1UP", x, y - e.radius * 1.5 - 16, 11, kYellow, blink_a(opt.time, 0.5, 0.35, 0.5));
             }
         });
     }
@@ -1867,7 +1900,8 @@ void title(cairo_t *cr, int wpx, int hpx, const App &app, const DrawOptions &opt
     }
     model(L, v, ship_model(ShipModel::Kestrel), 0, 0, opt.time * 0.8, 32, rx - 70, 560);
     text_center(L, v, "KESTREL", rx - 70, 610, 11, kWhite, 0.7);
-    text_center(L, v, "STICK / ARROWS  MOVE      A / ENTER  SELECT", v.w * 0.5, kWorldH - 74, 12, kWhite, 0.6);
+    text_center(L, v, std::string("STICK / ARROWS  MOVE      ") + button_label(app.pad_kind(), PadButton::South) + " / ENTER  SELECT", v.w * 0.5,
+                kWorldH - 74, 12, kWhite, 0.6);
     text_center(L, v, "(C) 2026 LUNDUKE SPACE  -  ONE PLAYER", v.w * 0.5, kWorldH - 44, 11, kBlue, 0.8);
     L.flush(cr, v.unit, opt.glow);
 }
@@ -1893,7 +1927,7 @@ void scores_screen(cairo_t *cr, int wpx, int hpx, const App &app, const DrawOpti
         const double rise = std::clamp((app.screen_time() - 0.12 * double(i)) * 4.0, 0.0, 1.0);
         const double slide = (1.0 - rise) * 80.0;
         const double lead = i == 0 && rise >= 1.0 ? 0.8 + 0.2 * std::sin(opt.time * 4.0) : 1.0;
-        const double a = (fresh && std::fmod(opt.time, 0.5) < 0.2 ? 0.4 : 1.0) * rise * lead;
+        const double a = (fresh ? blink_a(opt.time, 0.5, 0.3, 1.0, 0.4) : 1.0) * rise * lead;
         text(L, v, score_text(long(i + 1)) + ".", cx - 330 - slide, y, 22, col, a);
         if (i < e.size()) {
             text(L, v, e[i].name, cx - 200 - slide, y, 22, col, a);
@@ -1912,7 +1946,7 @@ void scores_screen(cairo_t *cr, int wpx, int hpx, const App &app, const DrawOpti
         const double x = v.w - std::fmod(opt.time * 110.0, v.w + mw);
         if (x < v.w) text(L, v, m, x, kWorldH - 44, 12, kBlue, 0.9);
     }
-    text_center(L, v, "PRESS FIRE", v.w * 0.5, kWorldH - 90, 18, kCyan, std::fmod(opt.time, 1.0) < 0.6 ? 1.0 : 0.3);
+    text_center(L, v, "PRESS FIRE", v.w * 0.5, kWorldH - 90, 18, kCyan, blink_a(opt.time, 1.0, 0.6, 0.3));
     L.flush(cr, v.unit, opt.glow);
 }
 
@@ -1950,10 +1984,12 @@ void options_screen(cairo_t *cr, int wpx, int hpx, const App &app, const DrawOpt
     case TitleItem::Sound: hint = "ALL SOUND ON OR OFF"; break;
     case TitleItem::Music: hint = "CHIP MUSIC THAT FOLLOWS THE FIGHT (NEEDS SOUND ON)"; break;
     case TitleItem::Sfx: hint = "EFFECTS, ENGINE AND SHIELD (NEEDS SOUND ON)"; break;
-    default: hint = "BACK TO THE TITLE"; break;
+    case TitleItem::Fullscreen: hint = "FULLSCREEN OR A WINDOW (F11 ON A KEYBOARD)"; break;
+    default: hint = app.options_from_pause() ? "BACK TO THE PAUSED GAME" : "BACK TO THE TITLE"; break;
     }
     text_center(L, v, hint, v.w * 0.5, kWorldH - 110, 13, kCyan, 0.8);
-    text_center(L, v, "UP / DOWN  CHOOSE      LEFT / RIGHT  CHANGE      B / ESC  BACK", v.w * 0.5, kWorldH - 70, 12, kWhite, 0.6);
+    text_center(L, v, std::string("UP / DOWN  CHOOSE      LEFT / RIGHT  CHANGE      ") + button_label(app.pad_kind(), PadButton::East) + " / ESC  BACK",
+                v.w * 0.5, kWorldH - 70, 12, kWhite, 0.6);
     L.flush(cr, v.unit, opt.glow);
 }
 
@@ -1963,31 +1999,19 @@ void controls_screen(cairo_t *cr, int wpx, int hpx, const App &app, const DrawOp
     stars(cr, v, opt.time);
     Lines L;
     text_center(L, v, "CONTROLS", v.w * 0.5, 70, 44, kYellow);
-    struct Row {
-        const char *what, *keys, *pad;
-    };
-    const Row rows[] = {
-        {"ROTATE", "LEFT RIGHT / A D", "STICK / D-PAD"},
-        {"THRUST", "UP / W", "R2 / RB / STICK UP"},
-        {"FIRE", "SPACE / CTRL", "A / X"},
-        {"SHIELD", "DOWN / S / SHIFT", "B / L2 / LB"},
-        {"PAUSE", "ESC / P", "MENU (START)"},
-        {"SOUND", "M", "OPTIONS"},
-        {"DISPLAY", "C", "Y"},
-        {"SHAKE/FLICKER", "F", "OPTIONS"},
-        {"FULLSCREEN", "F11", "-"},
-    };
+    // The gamepad column names the buttons of the pad in use (the last one pressed).
+    const auto rows = control_rows(app.pad_kind());
     const double cx = v.w * 0.5;
-    text(L, v, "KEYBOARD", cx - 170, 170, 15, kCyan);
-    text(L, v, "GAMEPAD / STEAM DECK", cx + 170, 170, 15, kCyan);
+    text(L, v, "KEYBOARD", cx - 290, 170, 15, kCyan);
+    text(L, v, std::string(pad_kind_name(app.pad_kind())) + (app.pad_kind() == PadKind::SteamDeck || app.pad_kind() == PadKind::Generic ? "" : " PAD"), cx, 170, 15, kCyan);
     double y = 220;
     for (const auto &r : rows) {
-        text(L, v, r.what, cx - 450, y, 18, kGreen);
-        text(L, v, r.keys, cx - 170, y, 16, kWhite);
-        text(L, v, r.pad, cx + 170, y, 16, kWhite);
+        text(L, v, r.what, cx - 545, y, 18, kGreen);
+        text(L, v, r.keys, cx - 290, y, 16, kWhite);
+        text(L, v, r.pad, cx, y, 16, kWhite);
         y += 56;
     }
-    text_center(L, v, "PRESS FIRE", cx, kWorldH - 90, 18, kCyan, std::fmod(opt.time, 1.0) < 0.6 ? 1.0 : 0.3);
+    text_center(L, v, "PRESS FIRE", cx, kWorldH - 90, 18, kCyan, blink_a(opt.time, 1.0, 0.6, 0.3));
     L.flush(cr, v.unit, opt.glow);
 }
 
@@ -1998,9 +2022,22 @@ void overlay_text(cairo_t *cr, int wpx, int hpx, const App &app, const DrawOptio
     const Game *g = app.game();
     switch (app.screen()) {
     case Screen::Pause: {
+        // A dark framed panel keeps the playfield (and the parked ship) out of the menu text.
+        const double px0 = v.w * 0.5 - 270, px1 = v.w * 0.5 + 270, py0 = 222, py1 = 400 + (kPauseItems - 1) * 52 + 46;
+        cairo_save(cr);
+        cairo_set_source_rgba(cr, 0, 0, 0, 0.88);
+        cairo_rectangle(cr, v.X(px0), v.Y(py0), (px1 - px0) * v.scale, (py1 - py0) * v.scale);
+        cairo_fill(cr);
+        cairo_restore(cr);
+        const double k = 18;
+        auto seg = [&](double ax, double ay, double bx, double by, double al) { L.add(v.X(ax), v.Y(ay), v.X(bx), v.Y(by), kBlue, al); };
+        seg(px0 + k, py0, px1 - k, py0, 0.55); seg(px0 + k, py1, px1 - k, py1, 0.55);
+        seg(px0, py0 + k, px0, py1 - k, 0.55); seg(px1, py0 + k, px1, py1 - k, 0.55);
+        seg(px0, py0 + k, px0 + k, py0, 0.55); seg(px1 - k, py0, px1, py0 + k, 0.55);
+        seg(px0, py1 - k, px0 + k, py1, 0.55); seg(px1 - k, py1, px1, py1 - k, 0.55);
         text_center(L, v, "PAUSED", v.w * 0.5, 280, 56, kYellow);
-        const char *items[3] = {"RESUME", "RESTART", "QUIT TO TITLE"};
-        for (int i = 0; i < 3; ++i) menu_row(L, v, items[i], v.w * 0.5, 400 + i * 52, 24, i == app.pause_index(), opt.time);
+        const char *items[kPauseItems] = {"RESUME", "RESTART", "OPTIONS", "QUIT TO TITLE"};
+        for (int i = 0; i < kPauseItems; ++i) menu_row(L, v, items[i], v.w * 0.5, 400 + i * 52, 24, i == app.pause_index(), opt.time);
         break;
     }
     case Screen::GameOver: {
@@ -2018,7 +2055,7 @@ void overlay_text(cairo_t *cr, int wpx, int hpx, const App &app, const DrawOptio
     default:
         break;
     }
-    if (app.screen() == Screen::Play && app.extra_life_flash() > 0 && std::fmod(opt.time, 0.3) < 0.2) {
+    if (app.screen() == Screen::Play && app.extra_life_flash() > 0 && blink_on(opt.time, 0.3, 0.2)) {
         text_center(L, v, "EXTRA SHIP", v.w * 0.5, g && g->boss_active() ? 160 : 110, 20, kGreen);
     }
     L.flush(cr, v.unit, opt.glow);
@@ -2044,7 +2081,7 @@ void demo_captions(cairo_t *cr, int wpx, int hpx, const Game &g, const DrawOptio
         text_center(L, v, "AUTOPILOT", p.x, p.y + r + 6, 9, kCyan, 0.8);
     }
     text_center(L, v, "DEMO PLAY", v.w * 0.5, kWorldH - 78, 14, kCyan, 0.9);
-    text_center(L, v, "PRESS ANY BUTTON TO PLAY", v.w * 0.5, kWorldH - 52, 18, kYellow, std::fmod(opt.time, 1.0) < 0.62 ? 1.0 : 0.25);
+    text_center(L, v, "PRESS ANY BUTTON TO PLAY", v.w * 0.5, kWorldH - 52, 18, kYellow, blink_a(opt.time, 1.0, 0.62, 0.25));
     L.flush(cr, v.unit, opt.glow);
 }
 
@@ -2109,6 +2146,7 @@ void draw_app(cairo_t *cr, int wpx, int hpx, const App &app, const DrawOptions &
     opt.motion = app.motion_fx();
     opt.beam = app.beam();
     g_beam = opt.beam;
+    g_motion = opt.motion;
     use_theme(0);
     opt.tips = app.screen() != Screen::Demo;
     cairo_save(cr);
@@ -2123,7 +2161,8 @@ void draw_app(cairo_t *cr, int wpx, int hpx, const App &app, const DrawOptions &
     case Screen::Ending: story_screen(cr, wpx, hpx, app, opt, true); break;
     case Screen::Demo:
         if (app.demo()) {
-            draw_game(cr, wpx, hpx, *app.demo(), opt, true);
+            if (opt.lerp < 1.0 && app.game_advanced()) draw_game(cr, wpx, hpx, app.demo()->interpolated(opt.lerp), opt, true);
+            else draw_game(cr, wpx, hpx, *app.demo(), opt, true);
             demo_captions(cr, wpx, hpx, *app.demo(), opt);
         }
         break;
@@ -2135,7 +2174,10 @@ void draw_app(cairo_t *cr, int wpx, int hpx, const App &app, const DrawOptions &
             entry_screen(cr, wpx, hpx, app, opt);
             break;
         }
-        if (app.game()) draw_game(cr, wpx, hpx, *app.game(), opt, true);
+        if (app.game()) {
+            if (opt.lerp < 1.0 && app.game_advanced()) draw_game(cr, wpx, hpx, app.game()->interpolated(opt.lerp), opt, true);
+            else draw_game(cr, wpx, hpx, *app.game(), opt, true);
+        }
         if (app.screen() == Screen::Pause) dim(cr, wpx, hpx, 0.62);
         if (app.screen() == Screen::GameOver) dim(cr, wpx, hpx, std::min(0.5, app.screen_time() * 0.4));
         break;

@@ -123,21 +123,32 @@ TEST(points_table_grows_as_targets_shrink)
     CHECK(kind_radius(Kind::Cube, 2) < kind_radius(Kind::Cube, 3));
 }
 
-TEST(extra_life_every_ten_thousand)
+TEST(extra_life_schedule)
 {
+    // LS-04: ships at 20k, 50k and 100k, then every kExtraLifeEvery, up to kMaxLives.
     Game g = playing(7);
     CHECK(g.lives() == 3);
-    g.add_score(9990);
+    g.add_score(19990);
     CHECK(g.lives() == 3);
     g.add_score(10);
     CHECK(g.lives() == 4);
-    g.add_score(25000);  // crosses 20k and 30k
+    g.add_score(29999);
+    CHECK(g.lives() == 4);
+    g.add_score(1);
+    CHECK(g.lives() == 5);
+    g.add_score(50000);
     CHECK(g.lives() == 6);
-    CHECK(g.score() == 35000);
+    CHECK(kMaxLives == 6);
+    CHECK(g.score() == 100000);
+    g.set_lives(5);
+    g.add_score(kExtraLifeEvery - 1);
+    CHECK(g.lives() == 5);
+    g.add_score(1);
+    CHECK(g.lives() == 6);
     g.add_score(1000000);
     CHECK(g.lives() == kMaxLives);
     g.add_score(-50);
-    CHECK(g.score() == 1035000);
+    CHECK(g.score() == 1000000 + 100000 + kExtraLifeEvery);
 }
 
 TEST(game_over_after_last_ship)

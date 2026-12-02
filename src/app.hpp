@@ -11,6 +11,7 @@
 #include "crt.hpp"
 #include "game.hpp"
 #include "highscores.hpp"
+#include "input.hpp"
 
 #include <array>
 #include <memory>
@@ -43,7 +44,11 @@ double story_length(bool ending);
 // Panel index at time t (seconds into the story), and the time into that panel.
 int story_panel_at(bool ending, double t, double *local = nullptr);
 
-enum class TitleItem { Play, Scores, Controls, Display, Effects, Sound, Beam, Quit, Options, Music, Sfx, Back };
+enum class TitleItem { Play, Scores, Controls, Display, Effects, Sound, Beam, Quit, Options, Music, Sfx, Back, Fullscreen };
+
+// Pause menu rows.
+enum class PauseItem { Resume, Restart, Options, Quit };
+inline constexpr int kPauseItems = 4;
 
 class App {
 public:
@@ -71,7 +76,8 @@ public:
     const HighScores &scores_for(GameMode m) const { return scores_[size_t(m)]; }
     GameMode mode() const { return mode_; }
     void set_mode(GameMode m);
-    // The story intro plays before the first game of a session (fire skips it).
+    // The story intro plays before the first game of a session (fire skips it);
+    // it is not saved, so every launch shows it once.
     bool story_seen() const { return story_seen_; }
     bool story_from_attract() const { return story_attract_; }
     const std::vector<TitleItem> &title_items() const { return items_; }
@@ -86,6 +92,29 @@ public:
     // The label for an item with the current settings.
     std::string label(TitleItem it) const;
     int pause_index() const { return pause_menu_; }
+    // OPTIONS opened from the pause menu (BACK returns there, the run stays paused).
+    bool options_from_pause() const { return options_return_ == Screen::Pause; }
+    // Fullscreen: main.cpp reports the window state and takes the OPTIONS request.
+    bool fullscreen() const { return fullscreen_; }
+    // The pad whose names the prompts use (the last one pressed).
+    PadKind pad_kind() const { return pad_kind_; }
+    void set_pad_kind(PadKind k) { pad_kind_ = k; }
+    void set_fullscreen_state(bool on) { fullscreen_ = on; }
+    bool take_fullscreen_request()
+    {
+        const bool r = fullscreen_req_;
+        fullscreen_req_ = false;
+        return r;
+    }
+    // True once the button held when a screen opened has been let go (initials
+    // entry, game over and the ending ignore a fire button held from play).
+    bool input_armed() const { return armed_; }
+    // The epilogue has played this session (a later run only gets it again
+    // for a new best or a won course).
+    bool ending_shown() const { return ending_shown_; }
+    // True when the last tick stepped the running game (the renderer
+    // interpolates only then).
+    bool game_advanced() const { return game_advanced_; }
     bool sound_on() const { return sound_; }
     DisplayMode display() const { return display_; }
     // Screen shake, flicker and beam jitter (off for accessibility).
@@ -122,6 +151,15 @@ private:
     std::array<HighScores, kModeCount> scores_;
     GameMode mode_ = GameMode::Endless;
     bool story_seen_ = false, story_attract_ = false, attract_story_next_ = false;
+    bool armed_ = true;
+    bool ending_shown_ = false;
+    bool game_advanced_ = false;
+    bool fullscreen_ = false, fullscreen_req_ = false;
+    Screen options_return_ = Screen::Title;
+    PadKind pad_kind_ = PadKind::Generic;
+    enum class AfterEntry { Scores, Restart };
+    AfterEntry after_entry_ = AfterEntry::Scores;
+    void leave_run(bool restart);  // pause menu RESTART / QUIT TO TITLE
     std::string score_path(GameMode m) const;
     void finish_entry();
     std::vector<TitleItem> items_;

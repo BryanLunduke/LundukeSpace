@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 
@@ -14,6 +15,7 @@ namespace space {
 
 namespace {
 constexpr double kGameOverHold = 3.0;
+constexpr double kEntryArm = 1.0;  // initials entry ignores confirm this long (a mashed fire button)
 constexpr double kTitleIdle = 20.0;
 constexpr double kScoresAttract = 8.0;
 constexpr double kDemoTime = 25.0;
@@ -97,6 +99,7 @@ const char *App::item_label(TitleItem it, bool sound_on, DisplayMode display, bo
     case TitleItem::Music: return "MUSIC";
     case TitleItem::Sfx: return "EFFECTS VOLUME";
     case TitleItem::Back: return "BACK";
+    case TitleItem::Fullscreen: return "FULLSCREEN";
     }
     return "";
 }
@@ -104,7 +107,8 @@ const char *App::item_label(TitleItem it, bool sound_on, DisplayMode display, bo
 App::App(std::string data_dir, double aspect, bool show_quit) : dir_(std::move(data_dir)), world_w_(world_width_for(aspect))
 {
     items_ = {TitleItem::Play, TitleItem::Scores, TitleItem::Controls, TitleItem::Options};
-    options_ = {TitleItem::Display, TitleItem::Effects, TitleItem::Beam, TitleItem::Sound, TitleItem::Music, TitleItem::Sfx, TitleItem::Back};
+    options_ = {TitleItem::Display, TitleItem::Effects, TitleItem::Beam,       TitleItem::Sound,
+                TitleItem::Music,   TitleItem::Sfx,     TitleItem::Fullscreen, TitleItem::Back};
     if (show_quit) items_.push_back(TitleItem::Quit);
     // Endless starts with the default table; the short modes start empty.
     for (auto &t : scores_) t = HighScores();
@@ -122,7 +126,7 @@ App::App(std::string data_dir, double aspect, bool show_quit) : dir_(std::move(d
 
 void App::load_settings()
 {
-    std::ifstream f(dir_ + "/settings.txt");
+    std::ifstream f(std::filesystem::u8path(dir_ + "/settings.txt"));  // UTF-8 path, see HighScores::load
     std::string key, value;
     while (f >> key >> value) {
         if (key == "sound") sound_ = (value != "0" && value != "off" && value != "false");
@@ -130,7 +134,6 @@ void App::load_settings()
         else if (key == "fx") fx_ = (value != "0" && value != "off" && value != "false");
         else if (key == "beam") beam_ = (value != "0" && value != "off" && value != "false");
         else if (key == "mode") mode_ = parse_mode(value);
-        else if (key == "story") story_seen_ = value == "1";
         else if (key == "music") music_vol_ = std::clamp(std::atoi(value.c_str()), 0, 10);
         else if (key == "sfx") sfx_vol_ = std::clamp(std::atoi(value.c_str()), 0, 10);
     }
@@ -139,13 +142,12 @@ void App::load_settings()
 void App::save_settings() const
 {
     if (dir_.empty()) return;
-    std::ofstream f(dir_ + "/settings.txt", std::ios::trunc);
+    std::ofstream f(std::filesystem::u8path(dir_ + "/settings.txt"), std::ios::trunc);
     f << "sound " << (sound_ ? 1 : 0) << "\n";
     f << "display " << display_id(display_) << "\n";
     f << "fx " << (fx_ ? 1 : 0) << "\n";
     f << "beam " << (beam_ ? 1 : 0) << "\n";
     f << "mode " << mode_id(mode_) << "\n";
-    f << "story " << (story_seen_ ? 1 : 0) << "\n";
     f << "music " << music_vol_ << "\n";
     f << "sfx " << sfx_vol_ << "\n";
 }
@@ -202,6 +204,7 @@ std::string App::label(TitleItem it) const
         const int v = it == TitleItem::Music ? music_vol_ : sfx_vol_;
         return std::string(it == TitleItem::Music ? "MUSIC: " : "EFFECTS: ") + (v == 0 ? std::string("OFF") : std::to_string(v));
     }
+    if (it == TitleItem::Fullscreen) return fullscreen_ ? "FULLSCREEN: ON" : "FULLSCREEN: OFF";
     return item_label(it, sound_, display_, fx_, beam_);
 }
 
@@ -215,7 +218,8 @@ void App::adjust_option(TitleItem it, int dir)
     case TitleItem::Sound: toggle_sound(); break;
     case TitleItem::Music: set_music_volume(dir == 0 ? (music_vol_ + 1) % 11 : music_vol_ + dir); break;
     case TitleItem::Sfx: set_sfx_volume(dir == 0 ? (sfx_vol_ + 1) % 11 : sfx_vol_ + dir); break;
-    case TitleItem::Back: if (dir == 0) go(Screen::Title); break;
+    case TitleItem::Fullscreen: fullscreen_req_ = true; break;
+    case TitleItem::Back: if (dir == 0) go(options_return_); break;
     default: break;
     }
 }
@@ -245,6 +249,9 @@ void App::go(Screen s)
     screen_ = s;
     screen_t_ = 0.0;
     idle_ = 0.0;
+    // Screens that open by themselves at the end of a run wait for the fire
+    // button held in play to be let go before a press counts.
+    if (s == Screen::GameOver || s == Screen::Entry || s == Screen::Ending) armed_ = false;
 }
 
 std::string App::score_path(GameMode m) const
@@ -273,7 +280,11 @@ void App::finish_game()
 {
     if (!game_) return;
     // A run that won its course or downed a mothership gets the ending first.
-    if (screen_ != Screen::Ending && (game_->won() || game_->bosses_down() > 0)) {
+    // After the first epilogue of a session, a run that only downed motherships
+    // gets it again only for a new best.
+    const bool best = game_->score() > scores().best();
+    if (screen_ != Screen::Ending && (game_->won() || (game_->bosses_down() > 0 && (!ending_shown_ || best)))) {
+        ending_shown_ = true;
         go(Screen::Ending);
         return;
     }
@@ -293,6 +304,24 @@ void App::finish_entry()
     }
 }
 
+void App::leave_run(bool restart)
+{
+    // A run left from the pause menu still signs the table if it qualifies.
+    if (game_ && scores().qualifies(game_->score())) {
+        after_entry_ = restart ? AfterEntry::Restart : AfterEntry::Scores;
+        initials_ = "AAA";
+        entry_pos_ = 0;
+        go(Screen::Entry);
+        return;
+    }
+    if (restart) {
+        start_game();
+    } else {
+        game_.reset();
+        go(Screen::Title);
+    }
+}
+
 void App::tick(const Pad &pad)
 {
     events_.clear();
@@ -300,6 +329,8 @@ void App::tick(const Pad &pad)
     extra_flash_ = std::max(0.0, extra_flash_ - kStep);
     const bool moved = pad.any || pad.up || pad.down || pad.left || pad.right || pad.confirm || pad.back;
     idle_ = moved ? 0.0 : idle_ + kStep;
+    if (!pad.confirm && !pad.game.fire) armed_ = true;
+    game_advanced_ = false;
 
     switch (screen_) {
     case Screen::Title: {
@@ -318,7 +349,7 @@ void App::tick(const Pad &pad)
                 break;
             case TitleItem::Scores: last_rank_ = -1; go(Screen::Scores); break;
             case TitleItem::Controls: go(Screen::Controls); break;
-            case TitleItem::Options: option_ = 0; go(Screen::Options); break;
+            case TitleItem::Options: option_ = 0; options_return_ = Screen::Title; go(Screen::Options); break;
             case TitleItem::Quit: quit_ = true; break;
             default: break;
             }
@@ -356,9 +387,11 @@ void App::tick(const Pad &pad)
         demo_t_ += kStep;
         if (demo_) {
             demo_->step(autopilot(*demo_, demo_t_));
+            game_advanced_ = true;
             if (demo_->phase() == Phase::GameOver && demo_->phase_time() > 2.0) demo_t_ = kDemoTime;
         }
-        if (pad.any || pad.confirm || pad.back || pad.pause || demo_t_ >= kDemoTime) {
+        // Any button, key or stick push leaves the demo.
+        if (pad.any || pad.confirm || pad.back || pad.pause || pad.up || pad.down || pad.left || pad.right || demo_t_ >= kDemoTime) {
             demo_.reset();
             demo_t_ = 0.0;
             go(Screen::Title);
@@ -380,14 +413,15 @@ void App::tick(const Pad &pad)
         break;
     case Screen::Ending:
         if (game_) game_->step(Input{});
-        if ((screen_t_ > 0.5 && (pad.confirm || pad.back || pad.pause)) || screen_t_ >= story_length(true)) finish_entry();
+        game_advanced_ = game_ != nullptr;
+        if ((screen_t_ > 0.5 && armed_ && (pad.confirm || pad.back || pad.pause)) || screen_t_ >= story_length(true)) finish_entry();
         break;
     case Screen::Options: {
         const int n = int(options_.size());
         if (pad.up) option_ = (option_ + n - 1) % n;
         if (pad.down) option_ = (option_ + 1) % n;
         const TitleItem it = options_[size_t(option_)];
-        if (pad.back) go(Screen::Title);
+        if (pad.back) go(options_return_);
         else if (pad.confirm) adjust_option(it, 0);
         else if (pad.left) adjust_option(it, -1);
         else if (pad.right) adjust_option(it, 1);
@@ -401,6 +435,7 @@ void App::tick(const Pad &pad)
         }
         if (game_) {
             game_->step(pad.game);
+            game_advanced_ = true;
             events_ = game_->events();
             for (Event e : events_) {
                 if (e == Event::ExtraLife) extra_flash_ = 2.0;
@@ -409,24 +444,27 @@ void App::tick(const Pad &pad)
         }
         break;
     case Screen::Pause:
-        if (pad.up) pause_menu_ = (pause_menu_ + 2) % 3;
-        if (pad.down) pause_menu_ = (pause_menu_ + 1) % 3;
+        if (pad.up) pause_menu_ = (pause_menu_ + kPauseItems - 1) % kPauseItems;
+        if (pad.down) pause_menu_ = (pause_menu_ + 1) % kPauseItems;
         if (pad.pause || pad.back) {
             go(Screen::Play);
         } else if (pad.confirm) {
-            if (pause_menu_ == 0) {
-                go(Screen::Play);
-            } else if (pause_menu_ == 1) {
-                start_game();
-            } else {
-                game_.reset();
-                go(Screen::Title);
+            switch (PauseItem(pause_menu_)) {
+            case PauseItem::Resume: go(Screen::Play); break;
+            case PauseItem::Restart: leave_run(true); break;
+            case PauseItem::Options:
+                option_ = 0;
+                options_return_ = Screen::Pause;
+                go(Screen::Options);
+                break;
+            case PauseItem::Quit: leave_run(false); break;
             }
         }
         break;
     case Screen::GameOver:
         if (game_) game_->step(Input{});  // let the wreckage drift
-        if (screen_t_ > kGameOverHold || (screen_t_ > 1.0 && pad.confirm)) finish_game();
+        game_advanced_ = game_ != nullptr;
+        if (screen_t_ > kGameOverHold || (screen_t_ > 1.0 && armed_ && pad.confirm)) finish_game();
         break;
     case Screen::Entry: {
         int idx = letter_index(initials_[size_t(entry_pos_)]);
@@ -440,7 +478,7 @@ void App::tick(const Pad &pad)
             entry_pos_ = std::max(0, entry_pos_ - 1);
         } else if (pad.right) {
             entry_pos_ = std::min(2, entry_pos_ + 1);
-        } else if (pad.confirm) {
+        } else if (pad.confirm && armed_ && screen_t_ >= kEntryArm) {
             if (entry_pos_ < 2) {
                 ++entry_pos_;
             } else if (game_) {
@@ -448,7 +486,12 @@ void App::tick(const Pad &pad)
                 last_rank_ = scores_mut().insert(e);
                 if (!dir_.empty()) scores().save(score_path(mode_));
                 demo_t_ = 0.0;
-                go(Screen::Scores);
+                if (after_entry_ == AfterEntry::Restart) {
+                    after_entry_ = AfterEntry::Scores;
+                    start_game();
+                } else {
+                    go(Screen::Scores);
+                }
             }
         }
         break;

@@ -913,6 +913,18 @@ void crt_apply(std::uint8_t *data, int stride, int width, int height, DisplayMod
     p.run(bands, [&](int b, int) { finish_rows(data, stride, b * kBand, std::min(height, (b + 1) * kBand), mode, wrapped, flick); });
 }
 
+RenderSize render_size(int pw, int ph, DisplayMode mode, bool full_res)
+{
+    RenderSize r;
+    r.w = std::max(1, pw);
+    r.h = std::max(1, ph);
+    if (mode == DisplayMode::Vector || full_res) return r;
+    while (long(r.w / r.div) * long(r.h / r.div) > kCrtMaxPixels) ++r.div;
+    r.w = std::max(1, r.w / r.div);
+    r.h = std::max(1, r.h / r.div);
+    return r;
+}
+
 int parallel_size() { return pool().size(); }
 
 void parallel_for(int tasks, const std::function<void(int)> &fn)

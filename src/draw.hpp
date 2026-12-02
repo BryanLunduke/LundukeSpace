@@ -43,6 +43,9 @@ struct DrawOptions {
     bool beam = true;        // XY beam look: long spans thinner and dimmer, hot dots where the beam stops
     bool tips = true;        // first-crate tips (off in the attract demo)
     Afterglow *afterglow = nullptr;  // optional trail state, kept by the caller
+    // How far through the next fixed step this frame falls (FramePacer::alpha);
+    // below 1, a running game is drawn posed between its last two steps.
+    double lerp = 1.0;
 };
 
 void draw_app(cairo_t *cr, int width_px, int height_px, const App &app, const DrawOptions &opt);

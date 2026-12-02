@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Bryan Lunduke
+// See COPYING.
+//
+// Gamepad mapping, button names and frame pacing, kept free of SDL so the
+// tests can drive them. main.cpp reads SDL's gamepads into RawPad and
+// feeds the real clock to FramePacer.
+
+#pragma once
+
+#include "game.hpp"
+
+#include <string>
+#include <vector>
+
+namespace space {
+
+// Which face-button names to show. SteamDeck is picked when the game runs
+// on a Deck (SteamDeck=1), whatever Steam Input reports the pad as.
+enum class PadKind { Generic, Xbox, PlayStation, Switch, SteamDeck };
+const char *pad_kind_name(PadKind k);  // "GAMEPAD", "XBOX", "PLAYSTATION", "SWITCH", "STEAM DECK"
+
+enum class PadButton { South, East, West, North, LeftShoulder, RightShoulder, LeftTrigger, RightTrigger, Start, Back };
+// The label printed on that button for the pad kind ("A", "CROSS", "L1", "MENU"...).
+const char *button_label(PadKind k, PadButton b);
+
+// One gamepad's state for a logic step (axes -1..1, triggers 0..1).
+struct RawPad {
+    double lx = 0, ly = 0, lt = 0, rt = 0;
+    bool south = false, east = false, west = false, north = false;
+    bool lb = false, rb = false;
+    bool dup = false, ddown = false, dleft = false, dright = false;
+};
+
+// Left stick: a round dead zone (no diagonal bias), rescaled so turning
+// starts from zero at its edge.
+inline constexpr double kStickDeadzone = 0.25;
+// Stick-up thrust needs a firm push inside a cone around straight up, so a
+// diagonal turn does not also thrust.
+inline constexpr double kStickThrust = 0.6;
+inline constexpr double kStickThrustCone = 0.5235987755982988;  // 30 degrees
+inline constexpr double kTriggerOn = 0.35;
+double stick_turn(double lx, double ly);
+bool stick_thrust(double lx, double ly);
+// Menu direction from the stick: -1 up, 1 down, -2 left, 2 right, 0 none.
+int stick_menu_dir(double lx, double ly);
+
+// Held game input from every connected pad together (buttons OR'd, the
+// strongest stick wins) on top of the keyboard's.
+Input merge_pads(const std::vector<RawPad> &pads, Input keyboard);
+// The strongest left stick of all pads (for menus).
+void strongest_stick(const std::vector<RawPad> &pads, double *lx, double *ly);
+
+// The CONTROLS screen rows for a pad kind.
+struct ControlRow {
+    std::string what, keys, pad;
+};
+std::vector<ControlRow> control_rows(PadKind k);
+
+// Fixed-step pacing for the frame loop. Each frame passes the real seconds
+// since the last one; advance() says how many logic steps to run. A gap
+// longer than kStallGap (suspend, the Steam overlay, a long hitch) runs no
+// catch-up at all and reports stalled(), so the caller can pause the game.
+// alpha() is how far real time is past the last step, 0..1, for drawing
+// between the last two steps.
+inline constexpr double kStallGap = 0.25;
+inline constexpr int kMaxStepsPerFrame = 8;
+class FramePacer {
+public:
+    int advance(double dt);
+    bool stalled() const { return stalled_; }
+    double alpha() const { return acc_ / kStep; }
+
+private:
+    double acc_ = 0.0;
+    bool stalled_ = false;
+};
+
+}  // namespace space

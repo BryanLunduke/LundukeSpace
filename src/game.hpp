@@ -84,6 +84,10 @@ struct Ship {
     bool thrusting = false;
     double plume = 0.0;  // engine plume 0..1, eases in and out with thrust
     double flare = 0.0;  // seconds left of the flare when thrust is let go
+    // Where the step began (set by Game::step), for drawing between steps.
+    Vec2 prev_pos;
+    double prev_angle = -1.5707963267948966;
+    bool has_prev = false;
 };
 
 struct Enemy {
@@ -96,12 +100,15 @@ struct Enemy {
     double vrx = 0, vry = 0, vrz = 0;  // tumble rates
     double timer = 0.0;                // kind-specific: fire timer, curve phase, lifetime
     bool alive = true;
-    bool grazed = false;               // already paid a graze bonus (or does not give one)
+    bool grazed = false;               // never pays a graze (split pieces)
+    double graze_wait = 0.0;           // seconds until it can pay another graze
     int family = 0;                    // split-family id for the combo (0 = none)
     int hp = 1;                        // hits to destroy (mothership parts take several)
     int slot = -1;                     // Pod: place around the core
     double aim = 0.0;                  // locked firing angle while a telegraph charges
     double flash = 0.0;                // seconds of hit flash left
+    Vec2 prev_pos;                     // where the step began, for drawing between steps
+    bool has_prev = false;
 };
 
 // A reinforcement gate: opens for kGateTime, then the enemy warps in.
@@ -135,6 +142,8 @@ struct Bullet {
     bool hostile = false;
     int owner = 0;  // reserved; player shots are 0
     bool grazed = false;
+    Vec2 prev_pos;  // where the step began, for drawing between steps
+    bool has_prev = false;
 };
 
 // A line fragment left behind by an explosion.
@@ -214,8 +223,9 @@ int kind_color(Kind k);
 // Timing and scoring knobs for the added retro-arcade rules.
 inline constexpr double kIntroTime = 2.0;       // "WAVE N" before the enemies arrive
 inline constexpr double kRestTime = 1.4;        // quiet beat after a clear
-inline constexpr int kGrazePoints = 25;
-inline constexpr double kGrazeBand = 22.0;      // extra reach beyond touching, world units
+inline constexpr int kGrazePoints = 200;      // was 25 (LS-19)
+inline constexpr double kGrazeRearm = 2.0;    // an enemy pays a graze again after this many seconds (LS-19)
+inline constexpr double kGrazeBand = 26.0;      // extra reach beyond touching, world units (was 22, LS-19)
 inline constexpr double kComboWindow = 1.6;     // seconds to kill every piece of a split
 inline constexpr double kChainWindow = 4.0;     // seconds between combos to keep a chain
 inline constexpr long kComboBase = 50;          // x chain level
@@ -250,6 +260,10 @@ int pod_hp(int sector);
 int core_hp(int sector);
 Kind pod_peel(int slot);            // the known enemy a pod peels off into
 bool pod_fires(int slot);
+// Seconds between a firing pod's shots: slow at the first mothership, faster each sector (LS-05).
+double pod_fire_gap(int sector);
+// Speed of Prism, pod and core shots: a little faster each sector so late sectors keep getting harder (LS-04).
+double enemy_shot_speed(int sector);
 std::string boss_name(int sector);
 inline constexpr double kCoreRadius = 64.0;
 inline constexpr double kPodOrbit = 118.0;
@@ -275,8 +289,11 @@ constexpr double kSlowFactor = 0.3;
 inline constexpr double kSlowTime = 0.9;  // real seconds
 
 inline constexpr int kStartLives = 3;
-inline constexpr int kMaxLives = 9;
-inline constexpr long kExtraLifeEvery = 10000;
+inline constexpr int kMaxLives = 6;
+// Extra ships at 20,000, 50,000 and 100,000, then every kExtraLifeEvery (LS-04).
+inline constexpr long kExtraLifeFirst[3] = {20000, 50000, 100000};
+inline constexpr long kExtraLifeEvery = 35000;
+inline constexpr int kBossRushLives = 5;  // Boss Rush starts with more ships, no waves to earn them (LS-05)
 inline constexpr int kMaxPlayerBullets = 5;
 inline constexpr double kShipRadius = 14.0;
 
@@ -285,6 +302,10 @@ public:
     Game(double world_w, double world_h, uint64_t seed);
 
     void step(const Input &in);  // one kStep
+    // A copy posed `alpha` of the way through the last step (0 = where it began,
+    // 1 = as it is), for drawing between fixed steps on a fast display. Moving
+    // things only: rules, timers and scores are those of the current step.
+    Game interpolated(double alpha) const;
 
     // Setup helpers (tests, the attract demo).
     void start_wave(int wave);
@@ -303,6 +324,7 @@ public:
     void set_invulnerable(double s) { invuln_ = s; }
     void set_phase(Phase p) { phase_ = p; }
     void set_lives(int n) { lives_ = n; }
+    void set_shield(double s) { shield_ = s; }
     void spawn_crate();                 // a bonus crate drifts in (maybe the gold one)
     void add_shake(double trauma);
     void set_wave_tally(long shots, long hits) { wave_shots_ = shots; wave_hits_ = hits; }  // tests
@@ -375,6 +397,8 @@ private:
     void update_ships(const Input &in);
     void update_enemies();
     void update_bullets();
+    void sweep_bullets();
+    void switch_phase();  // end of step: phase changes  // drop spent shots (never call inside a loop over bullets_)
     void collide();
     void burst(Vec2 at, Vec2 vel, int color, int count, double size, double speed = 1.0);
     bool center_clear() const;
@@ -393,7 +417,8 @@ private:
     Phase phase_ = Phase::WaveIntro;
     double phase_t_ = 0.0;
     long score_ = 0;
-    long next_extra_ = kExtraLifeEvery;
+    long next_extra_ = kExtraLifeFirst[0];
+    int extras_earned_ = 0;
     int lives_ = kStartLives;
     int wave_ = 0;
     double shield_ = 1.0;
@@ -456,6 +481,8 @@ private:
     Vec2 punch_at_{};
     double punch_t_ = 10.0, punch_s_ = 0.0;
     bool alerted_ = false;
+    bool wave_start_pending_ = false;
+    bool fire_edge_ = false;
     void spawn_boss();
     void update_boss(Enemy &core);
     void open_gate();

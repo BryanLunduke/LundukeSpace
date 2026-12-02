@@ -20,7 +20,8 @@ TEST(new_enemy_each_early_wave)
     CHECK(wave_plan(2).spikers == 0 && wave_plan(3).spikers > 0);
     CHECK(wave_plan(3).hexes == 0 && wave_plan(4).hexes > 0);
     CHECK(wave_plan(4).gyros == 0 && wave_plan(5).gyros > 0);
-    CHECK(wave_plan(5).prisms == 0 && wave_plan(6).prisms > 0);
+    CHECK(wave_plan(2).prisms == 0 && wave_plan(3).prisms == 1);  // one slow Prism before the first boss (LS-05)
+    CHECK(wave_plan(3).prism_fire > 4.0);
 }
 
 TEST(difficulty_never_eases)
