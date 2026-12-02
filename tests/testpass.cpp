@@ -9,6 +9,7 @@
 #include "draw.hpp"
 #include "input.hpp"
 #include "stroke_font.hpp"
+#include "synth.hpp"
 
 #include <algorithm>
 #include <cairo.h>
@@ -645,6 +646,55 @@ TEST(ls25_popups_merge_and_stack)
     const auto &ps = g.popups();
     CHECK(ps.size() == 2);
     if (ps.size() == 2) CHECK(std::fabs(ps[0].pos.y - ps[1].pos.y) >= 29.0);
+}
+
+// LS-29: with every effect voice busy, a cue that must be heard (1UP, the
+// last-ship alarm) takes over a finished-most shot instead of being dropped,
+// and later shots never push it out.
+TEST(ls29_cues_steal_voices)
+{
+    Synth s;
+    for (int i = 0; i < 40; ++i) s.trigger(Event::PlayerShot);
+    CHECK(s.active() == Synth::kMaxEffectVoices);
+    float buf[64];
+    s.render_stereo(buf, 32);  // the shots are under way
+    s.trigger(Event::ExtraLife);
+    const size_t cues = s.active_with_prio(2);
+    CHECK(cues > 0);
+    for (int i = 0; i < 40; ++i) s.trigger(Event::HitSmall);
+    CHECK(s.active_with_prio(2) == cues);
+    CHECK(s.active() == Synth::kMaxEffectVoices);
+}
+
+// LS-15: a data folder with a non-ASCII name (a Windows profile like
+// C:\Users\Zoë) keeps settings and scores, without relying on the manifest.
+TEST(ls15_non_ascii_data_dir)
+{
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / fs::u8path(u8"lunduke-space-t\u00ebst-\u00f1");
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    const std::string u8 = dir.u8string();
+    {
+        App app(u8, 1.6);
+        app.set_display(DisplayMode::CrtBw);
+        app.set_mode(GameMode::Gauntlet);
+        app.start_game();
+        app.game_mut()->add_score(4242);
+        die_with(app, 0, Screen::Entry);
+        for (int i = 0; i < 70; ++i) app.tick(Pad{});
+        for (int i = 0; i < 3; ++i) app.tick(press(&Pad::confirm));
+        CHECK(app.screen() == Screen::Scores);
+    }
+    CHECK(fs::exists(dir / "settings.txt"));
+    CHECK(fs::exists(dir / "highscores-gauntlet.txt"));
+    {
+        App app(u8, 1.6);
+        CHECK(app.display() == DisplayMode::CrtBw);
+        CHECK(app.mode() == GameMode::Gauntlet);
+        CHECK(!app.scores().entries().empty() && app.scores().entries()[0].score == 4242);
+    }
+    fs::remove_all(dir);
 }
 
 TEST_MAIN()

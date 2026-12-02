@@ -84,7 +84,9 @@ HighScores HighScores::parse(const std::string &text)
 
 bool HighScores::load(const std::string &path)
 {
-    std::ifstream f(path, std::ios::binary);
+    // Paths are UTF-8; u8path keeps a non-ASCII profile folder working on
+    // Windows even where the UTF-8 code page manifest is ignored.
+    std::ifstream f(std::filesystem::u8path(path), std::ios::binary);
     if (!f) return false;
     std::ostringstream ss;
     ss << f.rdbuf();

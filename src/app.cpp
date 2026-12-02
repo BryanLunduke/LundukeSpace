@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 
@@ -125,7 +126,7 @@ App::App(std::string data_dir, double aspect, bool show_quit) : dir_(std::move(d
 
 void App::load_settings()
 {
-    std::ifstream f(dir_ + "/settings.txt");
+    std::ifstream f(std::filesystem::u8path(dir_ + "/settings.txt"));  // UTF-8 path, see HighScores::load
     std::string key, value;
     while (f >> key >> value) {
         if (key == "sound") sound_ = (value != "0" && value != "off" && value != "false");
@@ -141,7 +142,7 @@ void App::load_settings()
 void App::save_settings() const
 {
     if (dir_.empty()) return;
-    std::ofstream f(dir_ + "/settings.txt", std::ios::trunc);
+    std::ofstream f(std::filesystem::u8path(dir_ + "/settings.txt"), std::ios::trunc);
     f << "sound " << (sound_ ? 1 : 0) << "\n";
     f << "display " << display_id(display_) << "\n";
     f << "fx " << (fx_ ? 1 : 0) << "\n";

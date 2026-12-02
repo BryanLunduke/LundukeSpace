@@ -118,9 +118,32 @@ void Synth::add_locked(const Voice &v)
 {
     if (v.music) {
         if (music_.size() < 16) music_.push_back(v);
-    } else if (voices_.size() < 32) {
+    } else if (voices_.size() < kMaxEffectVoices) {
         voices_.push_back(v);
+    } else {
+        // Full: replace the voice nearest its end among those that matter no more than
+        // this one, so a busy moment never drops a 1UP, WARNING or the last-ship alarm.
+        size_t pick = voices_.size();
+        double best = -1e9;
+        for (size_t i = 0; i < voices_.size(); ++i) {
+            const Voice &o = voices_[i];
+            if (o.prio > v.prio) continue;
+            const double done = (o.prio < v.prio ? 10.0 : 0.0) + (o.t - o.delay) / std::max(1e-6, o.dur);
+            if (done > best) {
+                best = done;
+                pick = i;
+            }
+        }
+        if (pick < voices_.size()) voices_[pick] = v;
     }
+}
+
+size_t Synth::active_with_prio(int prio) const
+{
+    std::lock_guard<std::mutex> lock(mu_);
+    size_t n = 0;
+    for (const auto &v : voices_) n += v.prio >= prio;
+    return n;
 }
 
 void Synth::add(const Voice &v)
@@ -132,6 +155,27 @@ void Synth::add(const Voice &v)
 void Synth::trigger(Event e, Cue c)
 {
     std::lock_guard<std::mutex> lock(mu_);
+    int prio = 0;
+    switch (e) {
+    case Event::ExtraLife:
+    case Event::RedAlert:
+    case Event::BossDown:
+    case Event::WaveStart:
+    case Event::WaveClear:
+    case Event::TimeUp:
+    case Event::ShipLost:
+    case Event::Charge:
+    case Event::Bonus:
+    case Event::CrateCaught:
+    case Event::TunnelStart: prio = 2; break;
+    case Event::ShieldBump:
+    case Event::Graze:
+    case Event::Combo:
+    case Event::BossShield:
+    case Event::PodDown:
+    case Event::WarpIn: prio = 1; break;
+    default: break;
+    }
     auto v = [&](Wave w, double f0, double f1, double dur, double vol, double delay = 0.0, double curve = 1.0, double duty = 0.5,
                  double pan_off = 0.0) {
         Voice x;
@@ -145,6 +189,7 @@ void Synth::trigger(Event e, Cue c)
         x.duty = duty;
         x.pan = std::clamp(c.pan + pan_off, -1.0, 1.0);
         x.noise = 0x1234567u + uint32_t(voices_.size()) * 2654435761u;
+        x.prio = prio;
         add_locked(x);
     };
     switch (e) {

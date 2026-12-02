@@ -43,6 +43,7 @@ struct Voice {
     double phase = 0.0;
     uint32_t noise = 0x1234567u;
     double hold = 0.0;          // noise sample-and-hold
+    int prio = 0;               // effects: 0 shots and hits, 1 feedback, 2 cues that must be heard
 };
 
 // Where a sound sits: stereo pan, Doppler pitch factor and distance gain.
@@ -86,6 +87,11 @@ public:
     // Mix n interleaved stereo frames (2n floats).
     void render_stereo(float *lr, int frames);
     size_t active() const;  // effect voices playing
+    // Effect voices are capped at kMaxEffectVoices; a new one past the cap takes
+    // over the most finished voice of the same or lower priority.
+    static constexpr size_t kMaxEffectVoices = 32;
+    // For tests: effect voices of at least this priority playing.
+    size_t active_with_prio(int prio) const;
     int rate() const { return rate_; }
 
     // 0..1 each. Music is also gated by set_music().
