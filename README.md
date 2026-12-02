@@ -162,5 +162,11 @@ The game binary has two headless self-test modes, used by `meson test` and
 by the `windows-smoke` CI job: `LUNDUKE_SPACE_SMOKE=1` (draw title and play
 frames, quit) and `LUNDUKE_SPACE_UI_TEST=1` (drive title, controls, play,
 pause, game over, initials and high scores with scripted input). Neither
-writes scores or settings. `LUNDUKE_SPACE_FPS=1` prints the frame rate every
-five seconds.
+writes scores or settings. `LUNDUKE_SPACE_FPS=1` prints the frame rate, paint
+time and skipped paints every five seconds.
+
+Between the fixed 60 Hz logic steps the game is drawn posed between the last
+two steps, so 120 and 144 Hz displays move smoothly; screens with nothing new
+to show are not repainted. On displays above 2560x1600 (4K and up) the CRT
+modes paint at half size (or less) and the GPU scales the picture up, which
+keeps them at 60 fps; `LUNDUKE_SPACE_CRT_FULLRES=1` paints at full size.

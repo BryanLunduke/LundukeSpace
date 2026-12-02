@@ -19,6 +19,17 @@ enum class DisplayMode { Vector = 0, CrtColor = 1, CrtBw = 2 };
 
 const char *display_label(DisplayMode mode);  // "Vector", "CRT Color TV", "CRT B&W TV"
 const char *display_id(DisplayMode mode);     // "vector", "crt-color", "crt-bw"
+
+// The size the frame is painted at for a window of pw x ph pixels. The CRT
+// filter is per pixel, so on very large displays (4K and up) the CRT modes
+// paint at an integer fraction of the window, at most kCrtMaxPixels, and the
+// GPU scales the picture up (a TV is soft anyway; vector mode stays sharp at
+// full size). full_res forces the window size.
+inline constexpr long kCrtMaxPixels = 2560L * 1600L;
+struct RenderSize {
+    int w = 1, h = 1, div = 1;
+};
+RenderSize render_size(int pw, int ph, DisplayMode mode, bool full_res = false);
 DisplayMode parse_display(const std::string &id);
 DisplayMode cycle_display_mode(DisplayMode mode, int dir = 1);
 

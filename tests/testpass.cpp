@@ -10,6 +10,7 @@
 #include "input.hpp"
 #include "stroke_font.hpp"
 #include "synth.hpp"
+#include "crt.hpp"
 
 #include <algorithm>
 #include <cairo.h>
@@ -734,6 +735,22 @@ TEST(ls17_interpolated_pose)
     CHECK(hx > 1595 || hx < 5);
     // The rules are untouched: same score, phase and counts.
     CHECK(h.score() == g.score() && h.phase() == g.phase() && h.bullets().size() == g.bullets().size());
+}
+
+// LS-18: CRT modes paint 4K and larger at an integer fraction, vector never.
+TEST(ls18_render_size)
+{
+    const RenderSize v = render_size(3840, 2160, DisplayMode::Vector);
+    CHECK(v.w == 3840 && v.h == 2160 && v.div == 1);
+    const RenderSize c = render_size(3840, 2160, DisplayMode::CrtColor);
+    CHECK(c.w == 1920 && c.h == 1080 && c.div == 2);
+    const RenderSize q = render_size(2560, 1600, DisplayMode::CrtBw);
+    CHECK(q.div == 1 && q.w == 2560);
+    const RenderSize k = render_size(5120, 2880, DisplayMode::CrtBw);
+    CHECK(k.div == 2 && long(k.w) * k.h <= kCrtMaxPixels);
+    const RenderSize d = render_size(1280, 800, DisplayMode::CrtColor);
+    CHECK(d.div == 1);
+    CHECK(render_size(3840, 2160, DisplayMode::CrtColor, true).div == 1);
 }
 
 TEST_MAIN()

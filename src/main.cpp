@@ -483,6 +483,7 @@ int main(int argc, char **argv)
     Afterglow afterglow;
     Uint64 last_paint_ns = 0;
     int tw = 0, th = 0;
+    const bool crt_full_res = env_on("LUNDUKE_SPACE_CRT_FULLRES");
     double clock = 0.0;
     // lerp: how far into the next fixed step this frame falls. repaint false:
     // nothing on screen moved since the last paint (no step ran and no game is
@@ -491,14 +492,17 @@ int main(int argc, char **argv)
         SDL_GetWindowSizeInPixels(win, &pw, &ph);
         pw = std::max(1, pw);
         ph = std::max(1, ph);
-        if (!repaint && tex && pw == tw && ph == th) return false;
-        if (pw != tw || ph != th || !tex) {
+        // CRT modes on 4K and larger paint smaller and let the GPU scale up (LS-18).
+        const RenderSize rs = render_size(pw, ph, app.display(), crt_full_res);
+        if (!repaint && tex && rs.w == tw && rs.h == th) return false;
+        if (rs.w != tw || rs.h != th || !tex) {
             if (tex) SDL_DestroyTexture(tex);
             if (surf) cairo_surface_destroy(surf);
-            tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, pw, ph);
-            surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, pw, ph);
-            tw = pw;
-            th = ph;
+            tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, rs.w, rs.h);
+            if (tex) SDL_SetTextureScaleMode(tex, SDL_SCALEMODE_LINEAR);
+            surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, rs.w, rs.h);
+            tw = rs.w;
+            th = rs.h;
             app.set_aspect(double(pw) / ph);
             afterglow.reset();
         }
@@ -512,7 +516,7 @@ int main(int argc, char **argv)
         opt.dt = last_paint_ns ? std::clamp((now_ns - last_paint_ns) / 1e9, 1.0 / 240.0, 0.1) : kStep;
         last_paint_ns = now_ns;
         opt.afterglow = &afterglow;
-        draw_app(cr, pw, ph, app, opt);
+        draw_app(cr, tw, th, app, opt);
         cairo_destroy(cr);
         cairo_surface_flush(surf);
         SDL_UpdateTexture(tex, nullptr, cairo_image_surface_get_data(surf), cairo_image_surface_get_stride(surf));
@@ -614,7 +618,7 @@ int main(int argc, char **argv)
                 skipped += !painted;
                 if (now - fps_start > 5000000000ULL) {
                     std::cout << "fps " << frames * 1e9 / double(now - fps_start) << "  paint+present ms "
-                              << paint_ns / 1e6 / std::max(1, frames) << "  repeats " << skipped << "/" << frames << "  " << pw << "x" << ph << std::endl;
+                              << paint_ns / 1e6 / std::max(1, frames) << "  repeats " << skipped << "/" << frames << "  " << pw << "x" << ph << " painted at " << tw << "x" << th << std::endl;
                     fps_start = now;
                     frames = 0;
                     skipped = 0;
