@@ -181,13 +181,80 @@ Model make_life_icon()
     m.edges.push_back({r, nose, kGreen});
     return m;
 }
+// Mothership core: a red-orange carrier wheel (two decagon rims), a yellow
+// hexagonal hub joined to the rim by spokes, and a white diamond heart.
+Model make_core()
+{
+    Model m;
+    const int n = 10;
+    const int r0 = int(m.verts.size());
+    ring(m, n, 1.0, 0.22, kRed);
+    const int r1 = int(m.verts.size());
+    ring(m, n, 1.0, -0.22, kOrange);
+    for (int i = 0; i < n; ++i) m.edges.push_back({r0 + i, r1 + i, kOrange});
+    const int hub = int(m.verts.size());
+    ring(m, 6, 0.52, 0.0, kYellow, kPi / 6);
+    for (int i = 0; i < 6; ++i) {
+        // Spoke from each hub corner to the nearest rim joint, on both rims.
+        const int rim = (i * n + 3) / 6 % n;
+        m.edges.push_back({hub + i, r0 + rim, kYellow});
+        m.edges.push_back({hub + i, r1 + rim, kOrange});
+    }
+    const int top = vert(m, 0, 0, 0.42), bot = vert(m, 0, 0, -0.42);
+    int mid[4];
+    for (int i = 0; i < 4; ++i) mid[i] = vert(m, std::cos(i * kPi / 2) * 0.28, std::sin(i * kPi / 2) * 0.28, 0);
+    for (int i = 0; i < 4; ++i) {
+        m.edges.push_back({top, mid[i], kWhite});
+        m.edges.push_back({bot, mid[i], kWhite});
+        m.edges.push_back({mid[i], mid[(i + 1) % 4], kWhite});
+    }
+    // Small inner rim of fins between hub and rim.
+    ring(m, n, 0.78, 0.0, kRed, kPi / n, true);
+    return m;
+}
+
+// Mothership pod: an armoured clamp (an octagonal collar with four lugs)
+// that a smaller enemy shape sits inside (drawn separately).
+Model make_pod()
+{
+    Model m;
+    const int a = int(m.verts.size());
+    ring(m, 8, 1.0, 0.15, kOrange, kPi / 8);
+    const int b = int(m.verts.size());
+    ring(m, 8, 0.82, -0.15, kRed, kPi / 8);
+    for (int i = 0; i < 8; i += 2) m.edges.push_back({a + i, b + i, kOrange});
+    for (int i = 0; i < 4; ++i) {
+        const double ang = i * kPi / 2;
+        const int p = vert(m, std::cos(ang) * 1.0, std::sin(ang) * 1.0, 0);
+        const int q = vert(m, std::cos(ang) * 1.32, std::sin(ang) * 1.32, 0);
+        m.edges.push_back({p, q, kWhite});
+    }
+    return m;
+}
+
+// Shield lattice: an icosahedron (12 vertices, 30 edges), radius 1.
+Model make_lattice()
+{
+    Model m;
+    const double t = (1.0 + std::sqrt(5.0)) / 2.0, k = 1.0 / std::sqrt(1.0 + t * t);
+    const double v[12][3] = {{-1, t, 0}, {1, t, 0}, {-1, -t, 0}, {1, -t, 0}, {0, -1, t}, {0, 1, t},
+                             {0, -1, -t}, {0, 1, -t}, {t, 0, -1}, {t, 0, 1}, {-t, 0, -1}, {-t, 0, 1}};
+    for (auto &p : v) m.verts.push_back({p[0] * k, p[1] * k, p[2] * k});
+    for (int i = 0; i < 12; ++i) {
+        for (int j = i + 1; j < 12; ++j) {
+            const double dx = v[i][0] - v[j][0], dy = v[i][1] - v[j][1], dz = v[i][2] - v[j][2];
+            if (std::fabs(dx * dx + dy * dy + dz * dz - 4.0) < 1e-6) m.edges.push_back({i, j, kCyan});
+        }
+    }
+    return m;
+}
 }  // namespace
 
 const Model &enemy_model(Kind k)
 {
     static const Model cube = make_cube(), frame = make_frame(), spiker = make_spiker(9, 0.42, 1.0),
                        shard = make_spiker(5, 0.4, 1.0), hex = make_hex(), dart = make_dart(), gyro = make_gyro(),
-                       prism = make_prism(), crate = make_crate();
+                       prism = make_prism(), crate = make_crate(), core = make_core(), pod = make_pod();
     switch (k) {
     case Kind::Cube: return cube;
     case Kind::Frame: return frame;
@@ -198,8 +265,16 @@ const Model &enemy_model(Kind k)
     case Kind::Gyro: return gyro;
     case Kind::Prism: return prism;
     case Kind::Crate: return crate;
+    case Kind::Core: return core;
+    case Kind::Pod: return pod;
     }
     return cube;
+}
+
+const Model &lattice_model()
+{
+    static const Model m = make_lattice();
+    return m;
 }
 
 const Model &ship_model(ShipModel which)

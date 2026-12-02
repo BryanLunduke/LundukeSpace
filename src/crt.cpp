@@ -913,4 +913,11 @@ void crt_apply(std::uint8_t *data, int stride, int width, int height, DisplayMod
     p.run(bands, [&](int b, int) { finish_rows(data, stride, b * kBand, std::min(height, (b + 1) * kBand), mode, wrapped, flick); });
 }
 
+int parallel_size() { return pool().size(); }
+
+void parallel_for(int tasks, const std::function<void(int)> &fn)
+{
+    pool().run(tasks, [&](int t, int) { fn(t); });
+}
+
 }  // namespace space

@@ -37,6 +37,7 @@ enum class ShipModel { Kestrel, LifeIcon };
 
 const Model &enemy_model(Kind k);
 const Model &ship_model(ShipModel m);
+const Model &lattice_model();  // icosahedron for the shield cage
 
 // Rotate (x, then y, then z), add a mild perspective, scale and move.
 void project(const Model &m, double rx, double ry, double rz, double scale, double cx, double cy,

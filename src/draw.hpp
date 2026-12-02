@@ -40,6 +40,7 @@ struct DrawOptions {
     int frame = 0;      // presented-frame index for flicker, jitter, CRT grain
     double dt = 1.0 / 60.0;  // seconds since the previous painted frame (afterglow)
     bool motion = true;      // screen shake, flicker, beam jitter (draw_app takes it from the App)
+    bool beam = true;        // XY beam look: long spans thinner and dimmer, hot dots where the beam stops
     bool tips = true;        // first-crate tips (off in the attract demo)
     Afterglow *afterglow = nullptr;  // optional trail state, kept by the caller
 };
@@ -49,5 +50,8 @@ void draw_app(cairo_t *cr, int width_px, int height_px, const App &app, const Dr
 // Pieces, exposed for tests and the window icon.
 void draw_game(cairo_t *cr, int width_px, int height_px, const Game &g, const DrawOptions &opt, bool hud);
 void draw_icon(cairo_t *cr, int size_px);
+// XY beam length class of a segment on screen: 0 short (the beam dwells,
+// drawn hotter), 1 mid, 2 long (fast, thinner and dimmer).
+int beam_class(double dx_px, double dy_px, double unit_px);
 
 }  // namespace space

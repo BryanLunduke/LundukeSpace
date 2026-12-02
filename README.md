@@ -32,6 +32,33 @@ Scoring extras, all built on the same verbs (turn, thrust, fire, shield):
 - **Rest beat**: a short pause after each clear shows the tally and warps to
   the next wave, whose intro previews what is coming and names any enemy you
   have not met before. You keep flying and nothing can hurt you.
+- **Sectors**: every five waves form a named sector (THE VECTOR BELT, THE
+  CYAN DRIFT, RUST NEBULA, ...) with its own colour theme. A letterboxed
+  card names each new sector; clearing a sector's last wave pays a sector
+  bonus (1000 x sector) and jumps through a 3D hyperspace tunnel (the stick
+  leans it, fire skips it).
+- **Motherships**: the fifth wave of every sector is a boss. Its core sits
+  behind a shield until every orbiting pod is shot off (pods peel away as
+  small enemies); then the core takes damage. Ramming a part costs a ship.
+  Wave 4 on, part of each wave warps in later through gates.
+- **Telegraphs**: aimed shooters show a closing red ring and a dashed aim
+  line before they fire, so a shot is never a surprise.
+- **Cinematic hits**: big kills punch the camera in, a boss kill or losing
+  your last ship drops into brief slow motion, and on your last ship the
+  screen tints red (LAST SHIP). All of it follows the shake/flicker toggle.
+- **Modes**: left/right on PLAY picks **ENDLESS** (the classic run),
+  **SCORE ATTACK** (three minutes, plus 10 seconds per wave cleared; the
+  clock stops between waves), **GAUNTLET** (waves 1-10 and two motherships)
+  or **BOSS RUSH** (the first four motherships back to back). Each mode keeps
+  its own high-score table.
+- **Story**: a skippable vector intro plays before the first game of a
+  session (and in the attract loop). A run that wins its course or downs a
+  mothership ends with a short epilogue scaled to how far you got.
+- **Mission computer**: a faint instrument strip along the bottom shows the
+  sector and its five wave pips (the mothership pip is a hexagon), threat
+  pips, hostiles left and the mode's readout (hit rate, time left, course or
+  mothership count). The shield gauge is a lattice bar. A new high score is
+  signed on a console in front of the parked Kestrel.
 - **Gold crate**: from wave 3, 6% of crates (rising to 15%) are gold and gives an extra
   ship (or 1000 points at the ship cap). A fuse ring around a fresh ship
   shows how long the respawn protection lasts.
@@ -43,12 +70,25 @@ Scoring extras, all built on the same verbs (turn, thrust, fire, shield):
 | Fire | Space, Ctrl | A, X |
 | Shield | Down, S, Shift | B, L2, LB |
 | Pause | Esc, P | Menu (Start) |
-| Sound on/off | M | Title menu |
-| Display (Vector / CRT Color TV / CRT B&W TV) | C | Y, or the title menu |
-| Shake and flicker on/off | F | Title menu |
+| Sound on/off | M | OPTIONS |
+| Display (Vector / CRT Color TV / CRT B&W TV) | C | Y, or OPTIONS |
+| Shake and flicker on/off | F | OPTIONS |
+| Beam look (XY / flat) | | OPTIONS |
+| Music and effects volume | | OPTIONS |
 | Fullscreen | F11 | |
 
-Sound is a few synthesized beeps and starts **off**. The picture is clean
+Settings live on the title menu's **OPTIONS** screen.
+
+Sound is fully synthesized (nothing is loaded) and starts **off**; turning
+SOUND on also starts the music. Effects are panned left/right by where they
+happen on screen and pitch-shift (Doppler) with how fast the source moves
+toward or away from the ship. Thrusting plays an engine drone and holding the
+shield a hum that flares when it is hit. The music is a four-channel chip
+score in the spirit of the Atari POKEY (pulse bass, square arpeggio, triangle
+lead, polynomial-noise drums): every sector has its own key and chord
+progression, the tempo and the busier channels and drums rise with the
+threat, a mothership gets its own ostinato and the last ship an alarm motif.
+Music and effects have separate volumes (0-10, saved). The picture is clean
 vector by default. Optional CRT Color TV and CRT B&W TV filters are a
 full-screen post-process (the same approach and parameters as Lunduke
 Video's CRT shaders), applied to the already-drawn vector frame. No image
@@ -62,9 +102,22 @@ Look: phosphor afterglow trails, screen shake and line debris on explosions,
 impact sparks, a crackling shield when it runs low, a hyperspace starfield
 between waves, subtle per-object intensity flicker, beam jitter and brighter
 fast movers, and a colour-cycling title. For accessibility the **Shake /
-flicker** option (F, or the title menu) turns off screen shake, flicker,
+flicker** option (F, or OPTIONS) turns off screen shake, flicker,
 beam jitter, the crackle flashing and the CRT brightness flicker. The
 afterglow stays because it is a fade, not a flash. The choice is saved.
+
+Beam: the default **XY** beam look imitates a real vector monitor's single
+beam. Long, fast spans draw thinner and dimmer, short strokes thicker and
+hotter, and every corner and end point, where the beam stops for a moment,
+gets a hot dot. **BEAM: FLAT** (OPTIONS, saved) draws even strokes. The
+ship has an engine plume that grows with thrust, runs hotter with speed and
+flares when you let go. Holding the shield shows a turning geodesic cage that
+flashes when it is hit. When a Cube or Frame splits, its glowing core tears in
+two and the halves fly into the pieces. Like a vector tube's spot-killer, a
+score or lives readout that has not changed for a while dims slowly (and
+breathes gently with motion effects on), then comes back to full brightness
+when it changes. Lines are drawn in horizontal bands on the CRT worker pool,
+so big frames stay well inside 60 fps.
 
 ## Build
 
