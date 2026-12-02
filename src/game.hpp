@@ -19,8 +19,9 @@ inline constexpr double kStep = 1.0 / 60.0;  // fixed logic step, seconds
 inline constexpr double kWorldH = 900.0;      // world height; width follows the screen
 
 // Enemy names are Lunduke Space's own.
-enum class Kind { Cube, Frame, Spiker, Shard, Hex, Dart, Gyro, Prism, Crate };
-inline constexpr int kKindCount = 9;
+// Core and Pod are the mothership's parts (the boss at the end of each sector).
+enum class Kind { Cube, Frame, Spiker, Shard, Hex, Dart, Gyro, Prism, Crate, Core, Pod };
+inline constexpr int kKindCount = 11;
 
 // Rest is the short beat after the last enemy of a wave is cleared (tally, then warp).
 // Tunnel is the hyperspace jump between sectors (after the Rest of a sector's last wave).
@@ -41,6 +42,12 @@ enum class Event {
     Combo,
     Bonus,
     TunnelStart,
+    BossShield,   // a shot glances off the shielded core
+    PodDown,
+    BossDown,
+    WarpIn,       // a reinforcement gate opens
+    Charge,       // a mothership weapon starts charging
+    RedAlert,     // down to the last ship
 };
 
 struct Input {
@@ -71,6 +78,26 @@ struct Enemy {
     bool alive = true;
     bool grazed = false;               // already paid a graze bonus (or does not give one)
     int family = 0;                    // split-family id for the combo (0 = none)
+    int hp = 1;                        // hits to destroy (mothership parts take several)
+    int slot = -1;                     // Pod: place around the core
+    double aim = 0.0;                  // locked firing angle while a telegraph charges
+    double flash = 0.0;                // seconds of hit flash left
+};
+
+// A reinforcement gate: opens for kGateTime, then the enemy warps in.
+struct Gate {
+    Vec2 pos;
+    Kind kind = Kind::Cube;
+    int size = 3;
+    double t = 0.0;
+};
+
+// A split's inner core flying apart into the two pieces (cosmetic).
+struct SplitFlash {
+    Vec2 pos;
+    Vec2 dir[2];
+    double life = 0.0, max_life = 0.28, radius = 20.0;
+    int color = 0;
 };
 
 struct Bullet {
@@ -187,6 +214,29 @@ std::string sector_name(int sector);             // "THE CYAN DRIFT"
 int sector_theme(int sector);                    // colour theme, 0..kThemeCount-1
 long sector_bonus(int sector);
 
+// Mothership (boss) wave: the last wave of every sector.
+bool boss_wave(int wave);
+int boss_pods(int sector);
+int pod_hp(int sector);
+int core_hp(int sector);
+Kind pod_peel(int slot);            // the known enemy a pod peels off into
+bool pod_fires(int slot);
+std::string boss_name(int sector);
+inline constexpr double kCoreRadius = 64.0;
+inline constexpr double kPodOrbit = 118.0;
+inline constexpr double kPodRadius = 24.0;
+// Attack telegraphs: how long a shot is signalled before it fires.
+inline constexpr double kTelegraph = 0.55;
+inline constexpr double kCoreTelegraph = 0.8;
+// 0..1 while a shot is charging (Prism, firing Pods, Core), else 0.
+double attack_charge(const Enemy &e);
+// Warp-in reinforcements: some of a wave arrives later through gates.
+inline constexpr double kGateTime = 1.1;
+int held_back(int wave);
+// Cinematic camera: punch-in zoom on big kills, slow motion on the last blow.
+inline constexpr double kSlowFactor = 0.3;
+inline constexpr double kSlowTime = 0.9;  // real seconds
+
 inline constexpr int kStartLives = 3;
 inline constexpr int kMaxLives = 9;
 inline constexpr long kExtraLifeEvery = 10000;
@@ -201,12 +251,13 @@ public:
 
     // Setup helpers (tests, the attract demo).
     void start_wave(int wave);
-    void clear_enemies() { enemies_.clear(); }
+    void clear_enemies() { enemies_.clear(); reserve_.clear(); gates_.clear(); }  // and any reinforcements
     void add_enemy(const Enemy &e) { enemies_.push_back(e); }
     void add_bullet(const Bullet &b) { bullets_.push_back(b); }
     Enemy make_enemy(Kind k, int size, Vec2 pos, Vec2 vel);
     void set_invulnerable(double s) { invuln_ = s; }
     void set_phase(Phase p) { phase_ = p; }
+    void set_lives(int n) { lives_ = n; }
     void spawn_crate();                 // a bonus crate drifts in (maybe the gold one)
     void add_shake(double trauma);
     void set_wave_tally(long shots, long hits) { wave_shots_ = shots; wave_hits_ = hits; }  // tests
@@ -241,6 +292,19 @@ public:
     double shake() const { return shake_; }  // 0..1 trauma, decays on its own
     double warp() const;                     // 0..1 starfield streak between waves
     int sector() const { return sector_of(wave_); }
+    const std::vector<Gate> &gates() const { return gates_; }
+    const std::vector<SplitFlash> &split_flashes() const { return split_flashes_; }
+    int reserve() const { return int(reserve_.size()); }  // reinforcements still to come
+    const Enemy *core() const;                // the mothership core, if alive
+    int pods_left() const;
+    bool boss_active() const { return core() != nullptr; }
+    double punch_zoom() const;                // 0 = none; extra zoom for the camera
+    Vec2 punch_focus() const { return punch_at_; }
+    bool slow_motion() const { return cinematic_ && slow_t_ > 0.0; }
+    double time_scale() const { return dt_ / kStep; }
+    void set_cinematic(bool on) { cinematic_ = on; }  // slow motion (off with motion effects)
+    bool red_alert() const;                   // on the last ship
+    void punch(Vec2 at, double strength);
     double tunnel() const;                   // 0..1 progress through the hyperspace jump
     double tunnel_lean() const { return lean_; }  // -1..1, the stick bends the tunnel
     bool tunnel_skipped() const { return tunnel_skipped_; }
@@ -322,6 +386,20 @@ private:
     long graze_total_ = 0;
     double lean_ = 0.0;
     bool tunnel_skipped_ = false;
+    std::vector<Gate> gates_;
+    std::vector<Enemy> reserve_;
+    double gate_timer_ = 0.0;
+    std::vector<SplitFlash> split_flashes_;
+    double dt_ = kStep;
+    double slow_t_ = 0.0;
+    bool cinematic_ = false;
+    Vec2 punch_at_{};
+    double punch_t_ = 10.0, punch_s_ = 0.0;
+    bool alerted_ = false;
+    void spawn_boss();
+    void update_boss(Enemy &core);
+    void open_gate();
+    void hit_part(size_t index, Vec2 at);  // a shot on a multi-hit part
 };
 
 // Simple pilot for the title-screen attract demo and the UI self-test:

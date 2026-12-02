@@ -110,12 +110,14 @@ void App::set_display(DisplayMode mode)
 void App::set_motion_fx(bool on)
 {
     fx_ = on;
+    if (game_) game_->set_cinematic(fx_);
     save_settings();
 }
 
 void App::toggle_motion_fx()
 {
     fx_ = !fx_;
+    if (game_) game_->set_cinematic(fx_);
     save_settings();
 }
 
@@ -144,6 +146,7 @@ void App::start_game()
 {
     save_settings();
     game_ = std::make_unique<Game>(world_w_, kWorldH, seed_++);
+    game_->set_cinematic(fx_);
     extra_flash_ = 0.0;
     go(Screen::Play);
 }

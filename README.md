@@ -37,6 +37,15 @@ Scoring extras, all built on the same verbs (turn, thrust, fire, shield):
   card names each new sector; clearing a sector's last wave pays a sector
   bonus (1000 x sector) and jumps through a 3D hyperspace tunnel (the stick
   leans it, fire skips it).
+- **Motherships**: the fifth wave of every sector is a boss. Its core sits
+  behind a shield until every orbiting pod is shot off (pods peel away as
+  small enemies); then the core takes damage. Ramming a part costs a ship.
+  Wave 4 on, part of each wave warps in later through gates.
+- **Telegraphs**: aimed shooters show a closing red ring and a dashed aim
+  line before they fire, so a shot is never a surprise.
+- **Cinematic hits**: big kills punch the camera in, a boss kill or losing
+  your last ship drops into brief slow motion, and on your last ship the
+  screen tints red (LAST SHIP). All of it follows the shake/flicker toggle.
 - **Gold crate**: from wave 3, 6% of crates (rising to 15%) are gold and gives an extra
   ship (or 1000 points at the ship cap). A fuse ring around a fresh ship
   shows how long the respawn protection lasts.

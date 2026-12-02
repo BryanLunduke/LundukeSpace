@@ -48,6 +48,21 @@ void Synth::trigger(Event e)
         add(v(Wave::Square, 660, 990, 0.08, 0.12));
         add(v(Wave::Square, 990, 1320, 0.1, 0.12, 0.08));
         break;
+    case Event::BossShield: add(v(Wave::Triangle, 1400, 1800, 0.05, 0.08)); break;
+    case Event::PodDown:
+        add(v(Wave::Noise, 1600, 200, 0.5, 0.28));
+        add(v(Wave::Square, 330, 110, 0.3, 0.1));
+        break;
+    case Event::BossDown:
+        add(v(Wave::Noise, 1200, 60, 2.2, 0.34));
+        add(v(Wave::Square, 160, 30, 1.6, 0.12));
+        add(v(Wave::Triangle, 440, 55, 1.8, 0.16, 0.2));
+        break;
+    case Event::WarpIn: add(v(Wave::Triangle, 1800, 300, 0.5, 0.1)); break;
+    case Event::Charge: add(v(Wave::Square, 140, 520, 0.7, 0.06)); break;
+    case Event::RedAlert:
+        for (int i = 0; i < 3; ++i) add(v(Wave::Square, 880, 660, 0.14, 0.1, i * 0.22));
+        break;
     case Event::TunnelStart:
         add(v(Wave::Noise, 300, 2400, 1.6, 0.12));
         add(v(Wave::Triangle, 110, 880, 1.8, 0.14));

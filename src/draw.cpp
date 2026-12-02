@@ -100,6 +100,8 @@ public:
     {
         custom_.push_back({{x0 + jx_, y0 + jy_, x1 + jx_, y1 + jy_, 0}, c, alpha * gain_});
     }
+    // Light glow: only the narrow halo (for big full-screen line work like the tunnel).
+    void set_light_glow(bool on) { light_ = on; }
     void flush(cairo_t *cr, double unit, bool glow)
     {
         cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
@@ -109,11 +111,11 @@ public:
             const double alpha = (kv.first % 16) / 12.0;
             Rgb c = g_pal[color];
             c = {std::min(1.0, c.r + g_alert.r), std::max(0.0, c.g - g_alert.g), std::max(0.0, c.b - g_alert.b)};
-            stroke_set(cr, kv.second, c, alpha, unit, glow);
+            stroke_set(cr, kv.second, c, alpha, unit, glow, light_);
         }
         for (auto &cs : custom_) {
             std::vector<Seg2> one{cs.seg};
-            stroke_set(cr, one, cs.c, cs.alpha, unit, glow);
+            stroke_set(cr, one, cs.c, cs.alpha, unit, glow, light_);
         }
         buckets_.clear();
         custom_.clear();
@@ -133,7 +135,7 @@ private:
             cairo_line_to(cr, s.x1, s.y1);
         }
     }
-    static void stroke_set(cairo_t *cr, const std::vector<Seg2> &segs, Rgb c, double alpha, double unit, bool glow)
+    static void stroke_set(cairo_t *cr, const std::vector<Seg2> &segs, Rgb c, double alpha, double unit, bool glow, bool light)
     {
         path(cr, segs);
         cairo_set_operator(cr, CAIRO_OPERATOR_ADD);
@@ -143,10 +145,12 @@ private:
             cairo_set_antialias(cr, CAIRO_ANTIALIAS_FAST);
             cairo_set_line_cap(cr, CAIRO_LINE_CAP_BUTT);
             cairo_set_line_join(cr, CAIRO_LINE_JOIN_BEVEL);
-            cairo_set_source_rgba(cr, c.r, c.g, c.b, 0.09 * alpha);
-            cairo_set_line_width(cr, unit * 7.0);
-            cairo_stroke_preserve(cr);
-            cairo_set_source_rgba(cr, c.r, c.g, c.b, 0.2 * alpha);
+            if (!light) {
+                cairo_set_source_rgba(cr, c.r, c.g, c.b, 0.09 * alpha);
+                cairo_set_line_width(cr, unit * 7.0);
+                cairo_stroke_preserve(cr);
+            }
+            cairo_set_source_rgba(cr, c.r, c.g, c.b, (light ? 0.26 : 0.2) * alpha);
             cairo_set_line_width(cr, unit * 3.4);
             cairo_stroke_preserve(cr);
             cairo_set_antialias(cr, CAIRO_ANTIALIAS_DEFAULT);
@@ -164,6 +168,7 @@ private:
     std::map<int, std::vector<Seg2>> buckets_;
     std::vector<Custom> custom_;
     double gain_ = 1.0, jx_ = 0.0, jy_ = 0.0;
+    bool light_ = false;
 };
 
 // Retro motion: a subtle brightness flicker and beam jitter, per object, at 30 Hz.
@@ -203,6 +208,7 @@ struct View {
     double scale = 1, ox = 0, oy = 0;
     double w = 1600, h = kWorldH;  // units visible
     double unit = 1;               // line width base in pixels
+    double bx0 = 0, bx1 = -1, by0 = 0, by1 = -1;  // visible world box when zoomed (bx1 < 0: 0..w, 0..h)
     double X(double x) const { return ox + x * scale; }
     double Y(double y) const { return oy + y * scale; }
 };
@@ -245,10 +251,12 @@ void model(Lines &L, const View &v, const Model &m, double rx, double ry, double
 template <class F>
 void wrapped(const View &v, double x, double y, double r, F &&f)
 {
+    const double x0 = v.bx1 < 0 ? 0.0 : v.bx0, x1 = v.bx1 < 0 ? v.w : v.bx1;
+    const double y0 = v.by1 < 0 ? 0.0 : v.by0, y1 = v.by1 < 0 ? v.h : v.by1;
     for (int dx = -1; dx <= 1; ++dx) {
         for (int dy = -1; dy <= 1; ++dy) {
             const double px = x + dx * v.w, py = y + dy * v.h;
-            if (px + r < 0 || px - r > v.w || py + r < 0 || py - r > v.h) continue;
+            if (px + r < x0 || px - r > x1 || py + r < y0 || py - r > y1) continue;
             f(px, py);
         }
     }
@@ -384,8 +392,19 @@ std::string score_text(long s)
     return buf;
 }
 
-void hud(Lines &L, const View &v, const Game &g, double t)
+void hud(Lines &L, const View &v, const Game &g, double t, bool motion)
 {
+    if (g.red_alert()) {
+        // Last ship: a warning under the lives and red corner brackets round the screen.
+        const double a = motion ? 0.55 + 0.45 * (std::fmod(t, 0.8) < 0.5 ? 1.0 : 0.3) : 0.85;
+        text(L, v, "LAST SHIP", 22, 82, 12, kRed, a);
+        const double k = 46, m = 10;
+        auto seg = [&](double ax, double ay, double bx, double by) { L.add(v.X(ax), v.Y(ay), v.X(bx), v.Y(by), kRed, 0.7 * a); };
+        seg(m, m, m + k, m); seg(m, m, m, m + k);
+        seg(v.w - m, m, v.w - m - k, m); seg(v.w - m, m, v.w - m, m + k);
+        seg(m, v.h - m, m + k, v.h - m); seg(m, v.h - m, m, v.h - m - k);
+        seg(v.w - m, v.h - m, v.w - m - k, v.h - m); seg(v.w - m, v.h - m, v.w - m, v.h - m - k);
+    }
     text_center(L, v, "SCORE", v.w * 0.5, 18, 16, kYellow);
     text_center(L, v, score_text(g.score()), v.w * 0.5, 44, 40, kYellow);
     const int lives = g.lives();
@@ -410,7 +429,23 @@ void hud(Lines &L, const View &v, const Game &g, double t)
     text(L, v, wave, v.w - 24 - text_width(wave, 16), 20, 16, kGreen);
     const std::string sec = sector_name(g.sector());
     text(L, v, sec, v.w - 24 - text_width(sec, 11), 46, 11, kCyan, 0.7);
-    (void)t;
+    if (const Enemy *c = g.core()) {
+        // Mothership status: name, a segmented hull bar, and the pods still guarding it.
+        const double bw = 380, bx = v.w * 0.5 - bw * 0.5, by = 104;
+        const int pods = g.pods_left();
+        text_center(L, v, boss_name(g.sector()), v.w * 0.5, 90, 12, kOrange, 0.9);
+        L.add(v.X(bx), v.Y(by), v.X(bx + bw), v.Y(by), kOrange, 0.5);
+        L.add(v.X(bx), v.Y(by + 9), v.X(bx + bw), v.Y(by + 9), kOrange, 0.5);
+        const int segs = core_hp(g.sector());
+        const double sw = bw / segs;
+        for (int i = 0; i < c->hp && i < segs; ++i) {
+            const double x0 = bx + i * sw + 1.5;
+            L.add(v.X(x0), v.Y(by + 2.5), v.X(x0 + sw - 3), v.Y(by + 2.5), pods > 0 ? kCyan : kRed, 0.9);
+            L.add(v.X(x0), v.Y(by + 6.5), v.X(x0 + sw - 3), v.Y(by + 6.5), pods > 0 ? kCyan : kRed, 0.9);
+        }
+        if (pods > 0) text_center(L, v, "SHIELDED - " + score_text(pods) + " PODS", v.w * 0.5, by + 16, 10, kCyan, 0.8);
+        else text_center(L, v, "CORE EXPOSED", v.w * 0.5, by + 16, 10, kRed, std::fmod(t, 0.5) < 0.32 ? 1.0 : 0.5);
+    }
 }
 
 const char *kind_name(Kind k)
@@ -425,6 +460,8 @@ const char *kind_name(Kind k)
     case Kind::Gyro: return "GYRO";
     case Kind::Prism: return "PRISM";
     case Kind::Crate: return "CRATE";
+    case Kind::Core: return "MOTHERSHIP";
+    case Kind::Pod: return "POD";
     }
     return "";
 }
@@ -566,20 +603,49 @@ void sector_card(Lines &L, const View &v, int sector, double pt, double a)
     L.add(v.X(cx + w * 0.5 + 20), v.Y(ly), v.X(cx + w * 0.5 + 20 + reach), v.Y(ly), kBlue, 0.7 * a);
 }
 
+// Clip a segment to a box (Liang-Barsky); false when nothing is left.
+bool clip_seg(double &x0, double &y0, double &x1, double &y1, double bx0, double by0, double bx1, double by1)
+{
+    double t0 = 0.0, t1 = 1.0;
+    const double dx = x1 - x0, dy = y1 - y0;
+    const double p[4] = {-dx, dx, -dy, dy}, q[4] = {x0 - bx0, bx1 - x0, y0 - by0, by1 - y0};
+    for (int i = 0; i < 4; ++i) {
+        if (p[i] == 0.0) {
+            if (q[i] < 0.0) return false;
+            continue;
+        }
+        const double r = q[i] / p[i];
+        if (p[i] < 0.0) {
+            if (r > t1) return false;
+            if (r > t0) t0 = r;
+        } else {
+            if (r < t0) return false;
+            if (r < t1) t1 = r;
+        }
+    }
+    const double ax = x0 + dx * t0, ay = y0 + dy * t0;
+    x1 = x0 + dx * t1;
+    y1 = y0 + dy * t1;
+    x0 = ax;
+    y0 = ay;
+    return true;
+}
+
 // The hyperspace jump: rings of a perspective tunnel scroll toward the
-// camera; the stick bends the far end. All line segments, no fills.
+// camera; the stick bends the far end. All line segments, no fills; the big
+// near rings are clipped to the screen so they cost nothing off it.
 void tunnel(Lines &L, const View &v, const Game &g, double t, bool motion)
 {
     const double k = g.tunnel();
     const double env = std::min(1.0, k / 0.12) * std::min(1.0, (1.0 - k) / 0.1 + 0.2);
     const double cx = v.w * 0.5, cy = v.h * 0.5;
-    constexpr int kRings = 18, kSides = 10;
-    const double zmin = 0.32, span = 9.0, spacing = span / kRings;
+    constexpr int kRings = 13, kSides = 10;
+    const double zmin = 0.4, span = 9.0, spacing = span / kRings;
     const double travel = g.phase_time() * 5.5;  // depth units per second
     const double scroll = travel / spacing;
     const double frac = scroll - std::floor(scroll);
     const long first = long(std::floor(scroll));
-    const double radius = 430.0;
+    const double radius = 390.0;
     const double lean = g.tunnel_lean();
     auto bend = [&](double z, double *bx, double *by) {
         const double d = (z / span) * (z / span);
@@ -588,6 +654,11 @@ void tunnel(Lines &L, const View &v, const Game &g, double t, bool motion)
     };
     double px[kSides], py[kSides], qx[kSides], qy[kSides];
     double prev_a = 0;
+    const double m = 12.0;
+    auto seg = [&](double ax, double ay, double bx, double by, int col, double a) {
+        if (a <= 0.1 || !clip_seg(ax, ay, bx, by, -m, -m, v.w + m, v.h + m)) return;
+        L.add(v.X(ax), v.Y(ay), v.X(bx), v.Y(by), col, a);
+    };
     for (int i = kRings - 1; i >= 0; --i) {  // back to front
         const double z = zmin + (double(i) + 1.0 - frac) * spacing;
         const long id = first + i;
@@ -604,10 +675,10 @@ void tunnel(Lines &L, const View &v, const Game &g, double t, bool motion)
         const int col = id % 3 == 0 ? kCyan : (id % 3 == 1 ? kBlue : kWhite);
         for (int j = 0; j < kSides; ++j) {
             const int n = (j + 1) % kSides;
-            L.add(v.X(qx[j]), v.Y(qy[j]), v.X(qx[n]), v.Y(qy[n]), col, a * (col == kWhite ? 0.6 : 0.9));
+            seg(qx[j], qy[j], qx[n], qy[n], col, a * (col == kWhite ? 0.6 : 0.9));
         }
         if (i < kRings - 1) {
-            for (int j = 0; j < kSides; ++j) L.add(v.X(px[j]), v.Y(py[j]), v.X(qx[j]), v.Y(qy[j]), kBlue, 0.45 * std::min(a, prev_a));
+            for (int j = 0; j < kSides; j += 2) seg(px[j], py[j], qx[j], qy[j], kBlue, 0.45 * std::min(a, prev_a));
         }
         std::copy(qx, qx + kSides, px);
         std::copy(qy, qy + kSides, py);
@@ -617,7 +688,7 @@ void tunnel(Lines &L, const View &v, const Game &g, double t, bool motion)
     static const std::vector<std::array<double, 3>> dust = [] {
         std::vector<std::array<double, 3>> d;
         Rng r(0x7e11ULL);
-        for (int i = 0; i < 70; ++i) d.push_back({r.range(0, 2 * kPi), r.range(0.15, 0.9), r.unit()});
+        for (int i = 0; i < 48; ++i) d.push_back({r.range(0, 2 * kPi), r.range(0.15, 0.9), r.unit()});
         return d;
     }();
     for (const auto &d : dust) {
@@ -629,8 +700,7 @@ void tunnel(Lines &L, const View &v, const Game &g, double t, bool motion)
         const double rr = radius * d[1];
         const double ca = std::cos(d[0]), sa = std::sin(d[0]);
         const double a = env * std::clamp(1.2 - z / span, 0.0, 1.0);
-        L.add(v.X(cx + bx + ca * rr / z), v.Y(cy + by + sa * rr / z), v.X(cx + bx2 + ca * rr / z2), v.Y(cy + by2 + sa * rr / z2), kWhite,
-              a * 0.8);
+        seg(cx + bx + ca * rr / z, cy + by + sa * rr / z, cx + bx2 + ca * rr / z2, cy + by2 + sa * rr / z2, kWhite, a * 0.8);
     }
 }
 
@@ -653,7 +723,14 @@ void banner(Lines &L, const View &v, const Game &g, double t, bool tips)
         L.add(v.X(cx + half), v.Y(ly), v.X(cx + half + reach), v.Y(ly), kOrange, 0.8 * a);
         L.add(v.X(cx - half - 10), v.Y(ly + 5), v.X(cx - half - reach * 0.7), v.Y(ly + 5), kRed, 0.5 * a);
         L.add(v.X(cx + half + 10), v.Y(ly + 5), v.X(cx + half + reach * 0.7), v.Y(ly + 5), kRed, 0.5 * a);
-        preview_row(L, v, g.wave(), cx, 392, t, a);
+        if (boss_wave(g.wave())) {
+            const bool on = std::fmod(t, 0.5) < 0.33;
+            text_center(L, v, "WARNING", cx, 372, 34, kRed, on ? a : a * 0.45);
+            text_center(L, v, "MOTHERSHIP APPROACHING:  " + boss_name(g.sector()), cx, 424, 16, kOrange, a);
+            text_center(L, v, "SHOOT THE PODS TO DROP ITS SHIELD", cx, 456, 12, kCyan, 0.85 * a);
+        } else {
+            preview_row(L, v, g.wave(), cx, 392, t, a);
+        }
         new_enemy_callouts(L, v, g, t, a);
         if (sector_start(g.wave())) sector_card(L, v, g.sector(), pt, a);
     } else if (g.phase() == Phase::Rest) {
@@ -741,8 +818,103 @@ void respawn_marker(Lines &L, const View &v, const Game &g, double t)
 }
 }  // namespace
 
+namespace {
+
+void dashed_ring(Lines &L, const View &v, double x, double y, double r, int n, double phase, double fill, int color, double a)
+{
+    for (int i = 0; i < n; ++i) {
+        const double a0 = phase + 2 * kPi * i / n, a1 = a0 + 2 * kPi / n * fill;
+        L.add(v.X(x + std::cos(a0) * r), v.Y(y + std::sin(a0) * r), v.X(x + std::cos(a1) * r), v.Y(y + std::sin(a1) * r), color, a);
+    }
+}
+
+// Attack telegraph: a ring closing in on the shooter and a dashed sight line
+// along the locked aim. The mothership core shows every barrel of its spread.
+void telegraph(Lines &L, const View &v, const Game &g, const Enemy &e, double x, double y, double t)
+{
+    const double c = attack_charge(e);
+    if (c <= 0.0 || g.phase() != Phase::Playing) return;
+    if (e.kind == Kind::Core) {
+        const bool exposed = g.pods_left() == 0;
+        const int shots = exposed ? 7 : 3;
+        const double spread = exposed ? 0.95 : 0.5;
+        const double aim = std::isnan(e.aim) ? 0.0 : e.aim;
+        for (int i = 0; i < shots; ++i) {
+            const double a = aim + spread * (double(i) / (shots - 1) - 0.5);
+            const double r0 = e.radius + 8, r1 = r0 + 40 + 170 * c;
+            L.add(v.X(x + std::cos(a) * r0), v.Y(y + std::sin(a) * r0), v.X(x + std::cos(a) * r1), v.Y(y + std::sin(a) * r1), kRed,
+                  0.25 + 0.6 * c);
+        }
+        dashed_ring(L, v, x, y, e.radius * (0.42 - 0.2 * c), 8, t * 6.0, 0.6, kWhite, 0.4 + 0.6 * c);
+        return;
+    }
+    dashed_ring(L, v, x, y, e.radius * (2.5 - 1.3 * c), 8, t * 4.0, 0.5, kRed, 0.25 + 0.7 * c);
+    if (!std::isnan(e.aim)) {
+        const Vec2 d = from_angle(e.aim);
+        const double len = 30 + 90 * c;
+        for (double k = 0; k < len; k += 14) {
+            const double a0 = e.radius + 6 + k, a1 = a0 + 7;
+            L.add(v.X(x + d.x * a0), v.Y(y + d.y * a0), v.X(x + d.x * a1), v.Y(y + d.y * a1), kRed, 0.3 + 0.7 * c);
+        }
+    }
+}
+
+// A reinforcement gate: two counter-turning diamonds open up, and the shape
+// that is about to arrive fades in at the centre.
+void gate(Lines &L, const View &v, const Gate &gt, double t)
+{
+    const double k = std::clamp(gt.t / kGateTime, 0.0, 1.0);
+    const double open = 1.0 - (1.0 - k) * (1.0 - k);
+    const double r = 14 + 46 * open;
+    wrapped(v, gt.pos.x, gt.pos.y, r + 10, [&](double x, double y) {
+        for (int s = 0; s < 2; ++s) {
+            const double rot = (s ? -1.0 : 1.0) * t * 3.0 + s * kPi / 4;
+            const double rr = r * (s ? 0.72 : 1.0);
+            for (int i = 0; i < 4; ++i) {
+                const double a0 = rot + i * kPi / 2, a1 = a0 + kPi / 2;
+                L.add(v.X(x + std::cos(a0) * rr), v.Y(y + std::sin(a0) * rr), v.X(x + std::cos(a1) * rr), v.Y(y + std::sin(a1) * rr),
+                      s ? kWhite : kCyan, 0.4 + 0.5 * k);
+            }
+        }
+        dashed_ring(L, v, x, y, r * 1.25, 16, -t * 1.5, 0.35, kBlue, 0.6 * (1.0 - k) + 0.2);
+        model(L, v, enemy_model(gt.kind), t * 0.8, t * 0.6, t, kind_radius(gt.kind, gt.size) * 0.9, x, y, 0.15 + 0.6 * k * k);
+    });
+}
+
+// Mothership parts. The core turns with its pods; the pods carry the shape
+// they peel off into; struts tie each pod to the rim.
+void boss_part(Lines &L, const View &v, const Game &g, const Enemy &e, double x, double y, double t, double alpha)
+{
+    const int flash = e.flash > 0 ? int(kWhite) : -1;
+    if (e.kind == Kind::Core) {
+        model(L, v, enemy_model(Kind::Core), std::sin(e.rx) * 0.35, std::sin(e.ry) * 0.35, e.rz, e.radius, x, y, alpha, flash);
+        if (g.pods_left() > 0) dashed_ring(L, v, x, y, e.radius * 1.2, 20, -t * 0.8, 0.55, kCyan, 0.35 + 0.15 * std::sin(t * 5.0));
+        return;
+    }
+    const Enemy *c = g.core();
+    double rz = t;
+    if (c) {
+        const Vec2 d = torus_delta({x, y}, c->pos, g.world_w(), g.world_h());
+        const double len = std::max(1e-6, length(d));
+        const Vec2 u = d * (1.0 / len), side{-u.y * 7.0, u.x * 7.0};
+        rz = std::atan2(d.y, d.x);
+        const double a0 = e.radius * 1.05, a1 = len - c->radius * 0.98;
+        for (int s = -1; s <= 1; s += 2) {
+            L.add(v.X(x + u.x * a0 + side.x * s), v.Y(y + u.y * a0 + side.y * s), v.X(x + u.x * a1 + side.x * s * 0.6),
+                  v.Y(y + u.y * a1 + side.y * s * 0.6), kOrange, 0.55 * alpha);
+        }
+    }
+    model(L, v, enemy_model(Kind::Pod), 0, 0, rz, e.radius, x, y, alpha, flash);
+    const Kind inner = pod_peel(e.slot);
+    model(L, v, enemy_model(inner), std::sin(t + e.slot) * 0.5, std::cos(t * 0.8 + e.slot) * 0.5, t * 0.9 + e.slot, e.radius * 0.58, x, y,
+          alpha, flash);
+}
+
+}  // namespace
+
 void draw_game(cairo_t *cr, int wpx, int hpx, const Game &g, const DrawOptions &opt, bool show_hud)
 {
+    g_alert = {0, 0, 0};
     use_theme(sector_theme(g.sector()));
     const View v = make_view(wpx, hpx, g.world_w(), g.world_h());
     // Screen shake moves the playfield (not the HUD); trauma decays inside the game.
@@ -751,6 +923,25 @@ void draw_game(cairo_t *cr, int wpx, int hpx, const Game &g, const DrawOptions &
     fx.on = opt.motion;
     fx.tick = opt.frame / 2;
     fx.scale = v.scale;
+    if (opt.motion && g.punch_zoom() > 0.0) {
+        // Camera punch-in: zoom toward the explosion and pull it a little toward the centre.
+        const double z = 1.0 + g.punch_zoom();
+        const Vec2 f = g.punch_focus();
+        const double fx = v.X(f.x), fy = v.Y(f.y);
+        const double pull = std::min(1.0, g.punch_zoom() * 1.5);
+        const double tx = fx + (wpx * 0.5 - fx) * pull, ty = fy + (hpx * 0.5 - fy) * pull;
+        vw.scale = v.scale * z;
+        vw.ox = tx - f.x * vw.scale;
+        vw.oy = ty - f.y * vw.scale;
+        vw.bx0 = (0 - vw.ox) / vw.scale;
+        vw.bx1 = (wpx - vw.ox) / vw.scale;
+        vw.by0 = (0 - vw.oy) / vw.scale;
+        vw.by1 = (hpx - vw.oy) / vw.scale;
+    }
+    if (g.red_alert() && show_hud) {
+        const double pulse = opt.motion ? 0.55 + 0.45 * (0.5 + 0.5 * std::sin(opt.time * 4.5)) : 0.8;
+        g_alert = {0.12 * pulse, 0.07 * pulse, 0.07 * pulse};
+    }
     if (opt.motion && g.shake() > 0.0) {
         const double amp = 9.0 * std::pow(g.shake(), 1.5) * v.scale;
         const double t = opt.time;
@@ -759,7 +950,10 @@ void draw_game(cairo_t *cr, int wpx, int hpx, const Game &g, const DrawOptions &
     }
     Lines L;
     if (g.phase() == Phase::Tunnel) {
-        tunnel(L, vw, g, opt.time, opt.motion);
+        Lines T;
+        T.set_light_glow(true);
+        tunnel(T, vw, g, opt.time, opt.motion);
+        T.flush(cr, v.unit, opt.glow);
     } else {
         stars(cr, vw, opt.time, g.warp());
     }
@@ -768,7 +962,14 @@ void draw_game(cairo_t *cr, int wpx, int hpx, const Game &g, const DrawOptions &
         fx.obj(L, id++);
         const double alpha = speed_alpha(length(e.vel), 0.84, 130.0);
         const bool life_crate = e.kind == Kind::Crate && e.size >= 2;
-        wrapped(vw, e.pos.x, e.pos.y, e.radius * 1.3, [&](double x, double y) {
+        const double reach = e.kind == Kind::Core ? e.radius * 4.0 : (e.kind == Kind::Prism ? e.radius * 4.5 : e.radius * 1.3);
+        wrapped(vw, e.pos.x, e.pos.y, reach, [&](double x, double y) {
+            if (e.kind == Kind::Core || e.kind == Kind::Pod) {
+                boss_part(L, vw, g, e, x, y, opt.time, alpha);
+                telegraph(L, vw, g, e, x, y, opt.time);
+                return;
+            }
+            telegraph(L, vw, g, e, x, y, opt.time);
             double rx = e.rx, ry = e.ry;
             // Flat shapes rock rather than turn edge-on, so they stay readable.
             if (e.kind == Kind::Hex || e.kind == Kind::Spiker || e.kind == Kind::Shard || e.kind == Kind::Gyro ||
@@ -779,7 +980,7 @@ void draw_game(cairo_t *cr, int wpx, int hpx, const Game &g, const DrawOptions &
                 rx = std::sin(e.rx) * 1.0;
                 ry = std::sin(e.ry) * 1.0;
             }
-            model(L, vw, enemy_model(e.kind), rx, ry, e.rz, e.radius, x, y, alpha, life_crate ? int(kYellow) : -1);
+            model(L, vw, enemy_model(e.kind), rx, ry, e.rz, e.radius, x, y, alpha, life_crate ? int(kYellow) : (e.flash > 0 ? int(kWhite) : -1));
             if (life_crate) {
                 // The rare gold crate: a turning dashed ring and a 1UP tag.
                 const int n = 12;
@@ -794,6 +995,7 @@ void draw_game(cairo_t *cr, int wpx, int hpx, const Game &g, const DrawOptions &
         });
     }
     fx.steady(L);
+    for (const auto &gt : g.gates()) gate(L, vw, gt, opt.time);
     for (const auto &b : g.bullets()) {
         const double sp = std::max(1.0, length(b.vel));
         const Vec2 d = b.vel * (1.0 / sp);
@@ -861,7 +1063,7 @@ void draw_game(cairo_t *cr, int wpx, int hpx, const Game &g, const DrawOptions &
     if (g.phase() == Phase::Respawn) respawn_marker(L, vw, g, opt.time);
     popups(L, vw, g);
     L.flush(cr, v.unit, opt.glow);
-    letterbox(cr, v, letterbox_amount(g));
+    letterbox(cr, v, std::max(letterbox_amount(g), g.slow_motion() && opt.motion ? 0.5 : 0.0));
     if (g.phase() == Phase::Tunnel && opt.motion && g.tunnel() > 0.9 && !g.tunnel_skipped()) {
         // Arrival flash at the end of the jump (a fade, not a strobe).
         const double f = (g.tunnel() - 0.9) / 0.1;
@@ -871,7 +1073,7 @@ void draw_game(cairo_t *cr, int wpx, int hpx, const Game &g, const DrawOptions &
         cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
     }
     if (show_hud) {
-        hud(L, v, g, opt.time);
+        hud(L, v, g, opt.time, opt.motion);
         banner(L, v, g, opt.time, opt.tips);
         L.flush(cr, v.unit, opt.glow);
     }

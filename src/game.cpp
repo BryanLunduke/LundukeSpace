@@ -65,6 +65,8 @@ double kind_radius(Kind k, int size)
     case Kind::Gyro: return 34;
     case Kind::Prism: return 30;
     case Kind::Crate: return size >= 2 ? 19 : 16;
+    case Kind::Core: return kCoreRadius;
+    case Kind::Pod: return kPodRadius;
     }
     return 10;
 }
@@ -81,6 +83,8 @@ int kind_points(Kind k, int size)
     case Kind::Gyro: return 200;
     case Kind::Prism: return 250;
     case Kind::Crate: return 500;
+    case Kind::Core: return 2000;
+    case Kind::Pod: return 300;
     }
     return 0;
 }
@@ -104,6 +108,39 @@ std::string sector_name(int sector)
     static const char *roman[] = {"", " II", " III", " IV", " V", " VI", " VII", " VIII", " IX", " X"};
     if (lap > 0) n += lap < 10 ? roman[lap] : " +";
     return n;
+}
+
+bool boss_wave(int wave) { return sector_end(wave); }
+int boss_pods(int sector) { return std::min(8, 3 + std::max(1, sector)); }
+int pod_hp(int sector) { return 3 + std::max(1, sector) / 2; }
+int core_hp(int sector) { return 12 + 4 * std::max(1, sector); }
+Kind pod_peel(int slot)
+{
+    static const Kind k[3] = {Kind::Frame, Kind::Hex, Kind::Spiker};
+    return k[((slot % 3) + 3) % 3];
+}
+bool pod_fires(int slot) { return ((slot % 3) + 3) % 3 != 2; }
+
+std::string boss_name(int sector)
+{
+    static const char *names[kThemeCount] = {"CARRIER ARGUS", "DREADNOUGHT VESTA", "HIVE OF KORR",
+                                             "WARDEN NOX",    "THE OBSERVER",      "SOLAR TYRANT"};
+    return names[sector_theme(sector)];
+}
+
+double attack_charge(const Enemy &e)
+{
+    double window = 0.0;
+    if (e.kind == Kind::Prism || (e.kind == Kind::Pod && pod_fires(e.slot))) window = kTelegraph;
+    if (e.kind == Kind::Core) window = kCoreTelegraph;
+    if (window <= 0.0 || !e.alive || e.timer >= window) return 0.0;
+    return clamp(1.0 - std::max(0.0, e.timer) / window, 0.0, 1.0);
+}
+
+int held_back(int wave)
+{
+    if (wave < 4 || boss_wave(wave)) return 0;
+    return std::max(1, wave_plan(wave).total() / 4);
 }
 
 double life_crate_chance(int wave)
@@ -140,6 +177,8 @@ int kind_color(Kind k)
     case Kind::Gyro: return kBlue;
     case Kind::Prism: return kGreen;
     case Kind::Crate: return kRed;
+    case Kind::Core: return kOrange;
+    case Kind::Pod: return kOrange;
     }
     return kWhite;
 }
@@ -182,6 +221,8 @@ void Game::start_wave(int wave)
     phase_t_ = 0.0;
     families_.clear();
     new_kinds_.clear();
+    gates_.clear();
+    reserve_.clear();
     const struct { Kind k; int n; } roster[] = {{Kind::Cube, plan_.cubes},   {Kind::Frame, plan_.frames}, {Kind::Spiker, plan_.spikers},
                                                 {Kind::Hex, plan_.hexes},   {Kind::Gyro, plan_.gyros},   {Kind::Prism, plan_.prisms}};
     for (const auto &r : roster) {
@@ -295,6 +336,7 @@ Enemy Game::make_enemy(Kind k, int size, Vec2 pos, Vec2 vel)
     if (k == Kind::Gyro) e.vrz = 5.0;
     if (k == Kind::Spiker || k == Kind::Shard) e.vrz = rng_.range(1.0, 2.0);
     if (k == Kind::Prism) e.timer = plan_.prism_fire * rng_.range(0.5, 1.0);
+    e.aim = std::nan("");
     return e;
 }
 
@@ -309,12 +351,159 @@ void Game::spawn_wave_enemies()
         return wrap_point(c + Vec2{w_ * 0.5, h_ * 0.5}, w_, h_);
     };
     auto vel = [&](double lo, double hi) { return from_angle(rng_.range(0, 2 * kPi)) * (rng_.range(lo, hi) * plan_.speed); };
+    if (boss_wave(wave_)) {
+        // The mothership comes with a light escort instead of the full roster.
+        const int s = sector();
+        for (int i = 0; i < 2; ++i) enemies_.push_back(make_enemy(Kind::Cube, 3, spot(), vel(40, 70)));
+        if (s >= 2) enemies_.push_back(make_enemy(Kind::Frame, 3, spot(), vel(50, 80)));
+        if (s >= 3) enemies_.push_back(make_enemy(Kind::Spiker, 2, spot(), vel(45, 65)));
+        spawn_boss();
+        return;
+    }
     for (int i = 0; i < plan_.cubes; ++i) enemies_.push_back(make_enemy(Kind::Cube, 3, spot(), vel(40, 70)));
     for (int i = 0; i < plan_.frames; ++i) enemies_.push_back(make_enemy(Kind::Frame, 3, spot(), vel(50, 80)));
     for (int i = 0; i < plan_.spikers; ++i) enemies_.push_back(make_enemy(Kind::Spiker, 2, spot(), vel(45, 65)));
     for (int i = 0; i < plan_.hexes; ++i) enemies_.push_back(make_enemy(Kind::Hex, 2, spot(), vel(55, 75)));
     for (int i = 0; i < plan_.gyros; ++i) enemies_.push_back(make_enemy(Kind::Gyro, 2, spot(), vel(100, 120)));
     for (int i = 0; i < plan_.prisms; ++i) enemies_.push_back(make_enemy(Kind::Prism, 2, spot(), vel(35, 50)));
+    // Some of the wave holds back and warps in through gates during play.
+    const int held = std::min(held_back(wave_), int(enemies_.size()) - 1);
+    for (int i = 0; i < held; ++i) {
+        reserve_.insert(reserve_.begin(), enemies_.back());
+        enemies_.pop_back();
+    }
+    gate_timer_ = 2.5;
+}
+
+void Game::spawn_boss()
+{
+    // Arrive in the upper or lower band, well inside the screen, away from the ship,
+    // so the whole mothership is in view when it comes in.
+    const Vec2 c = ship_.pos;
+    Vec2 at{w_ * 0.5, h_ * 0.25};
+    double best = -1;
+    for (int tries = 0; tries < 48; ++tries) {
+        const Vec2 p{rng_.range(w_ * 0.22, w_ * 0.78), rng_.unit() < 0.5 ? h_ * 0.26 : h_ * 0.74};
+        const double d = torus_distance(p, c, w_, h_);
+        if (d > best) {
+            best = d;
+            at = p;
+        }
+        if (d > 380) break;
+    }
+    const int s = sector();
+    Enemy core = make_enemy(Kind::Core, 1, at, from_angle(rng_.range(0, 2 * kPi)) * (32.0 + 3.0 * s));
+    core.hp = core_hp(s);
+    core.rx = core.ry = 0.0;
+    core.vrx = 0.31;
+    core.vry = 0.23;
+    core.vrz = 0.33 + 0.03 * s;
+    core.timer = 3.2;
+    enemies_.push_back(core);
+    const int n = boss_pods(s);
+    for (int i = 0; i < n; ++i) {
+        Enemy pod = make_enemy(Kind::Pod, 1, at, core.vel);
+        pod.hp = pod_hp(s);
+        pod.slot = i;
+        pod.timer = 2.0 + 0.55 * i;
+        pod.pos = wrap_point(at + from_angle(core.rz + 2 * kPi * i / n) * kPodOrbit, w_, h_);
+        enemies_.push_back(pod);
+    }
+}
+
+const Enemy *Game::core() const
+{
+    for (const auto &e : enemies_) {
+        if (e.alive && e.kind == Kind::Core) return &e;
+    }
+    return nullptr;
+}
+
+int Game::pods_left() const
+{
+    int n = 0;
+    for (const auto &e : enemies_) n += e.alive && e.kind == Kind::Pod;
+    return n;
+}
+
+bool Game::red_alert() const
+{
+    return lives_ == 1 && phase_ != Phase::GameOver && phase_ != Phase::Dying;
+}
+
+void Game::punch(Vec2 at, double strength)
+{
+    if (punch_zoom() > strength * 0.7) return;  // a bigger punch is still playing
+    punch_at_ = at;
+    punch_s_ = strength;
+    punch_t_ = 0.0;
+}
+
+double Game::punch_zoom() const
+{
+    if (punch_t_ > 1.0 || punch_s_ <= 0.0) return 0.0;
+    const double rise = std::min(1.0, punch_t_ / 0.07);
+    return punch_s_ * rise * std::exp(-std::max(0.0, punch_t_ - 0.07) / 0.22);
+}
+
+// The pods ride the core's rim; the core drifts, turns and fires spreads.
+void Game::update_boss(Enemy &core)
+{
+    core.vel = rotate(core.vel, 0.12 * dt_);
+    if (phase_ != Phase::Playing || !ship_.alive) return;
+    const bool exposed = pods_left() == 0;
+    const double before = core.timer;
+    core.timer -= dt_;
+    if (before >= kCoreTelegraph && core.timer < kCoreTelegraph) {
+        const Vec2 d = torus_delta(core.pos, ship_.pos, w_, h_);
+        core.aim = std::atan2(d.y, d.x);
+        events_.push_back(Event::Charge);
+    }
+    if (core.timer <= 0.0) {
+        const int shots = exposed ? 7 : 3;
+        const double spread = exposed ? 0.95 : 0.5;
+        for (int i = 0; i < shots; ++i) {
+            const double a = core.aim + spread * (double(i) / (shots - 1) - 0.5);
+            Bullet b;
+            b.pos = wrap_point(core.pos + from_angle(a) * (core.radius + 6), w_, h_);
+            b.vel = from_angle(a) * (exposed ? 250.0 : 215.0);
+            b.life = 2.6;
+            b.hostile = true;
+            bullets_.push_back(b);
+        }
+        events_.push_back(Event::EnemyShot);
+        core.timer = exposed ? 2.1 : 3.6;
+    }
+}
+
+void Game::open_gate()
+{
+    if (reserve_.empty()) return;
+    Gate gt;
+    gt.kind = reserve_.front().kind;
+    gt.size = reserve_.front().size;
+    reserve_.erase(reserve_.begin());
+    gt.pos = wrap_point(ship_.pos + Vec2{w_ * 0.5, h_ * 0.5}, w_, h_);
+    for (int tries = 0; tries < 48; ++tries) {
+        const Vec2 p{rng_.range(w_ * 0.06, w_ * 0.94), rng_.range(h_ * 0.1, h_ * 0.9)};
+        if (torus_distance(p, ship_.pos, w_, h_) > 280) {
+            gt.pos = p;
+            break;
+        }
+    }
+    gates_.push_back(gt);
+    events_.push_back(Event::WarpIn);
+}
+
+// A shot on a part that takes several hits: it flashes and sparks.
+void Game::hit_part(size_t index, Vec2 at)
+{
+    Enemy &e = enemies_[index];
+    --e.hp;
+    e.flash = 0.1;
+    spark(at, kYellow, 8, 20);
+    add_shake(0.06);
+    events_.push_back(Event::HitSmall);
 }
 
 int Game::enemies_left() const
@@ -323,7 +512,7 @@ int Game::enemies_left() const
     for (const auto &e : enemies_) {
         if (e.alive && kind_counts_for_wave(e.kind)) ++n;
     }
-    return n;
+    return n + int(gates_.size()) + int(reserve_.size());
 }
 
 void Game::add_score(long points)
@@ -378,6 +567,27 @@ void Game::destroy_enemy(size_t index)
             popup(dead.pos, PopupKind::Crate, kind_points(Kind::Crate, 1));
         }
     }
+    if (dead.kind == Kind::Core) {
+        // The mothership goes: a long, layered explosion, a big camera punch and slow motion.
+        add_score(kind_points(Kind::Core, 1) * long(sector() - 1));
+        events_.push_back(Event::BossDown);
+        for (int i = 0; i < 4; ++i) rings_.push_back({dead.pos, -0.12 * i, 0.7 + 0.25 * i, dead.radius * (2.2 + 1.1 * i), i % 2 ? kYellow : kOrange});
+        debris(dead.pos, dead.vel, kOrange, 14, dead.radius * 0.9);
+        debris(dead.pos, dead.vel, kRed, 8, dead.radius * 0.7);
+        burst(dead.pos, dead.vel, kWhite, 26, dead.radius * 2.0, 1.8);
+        burst(dead.pos, dead.vel, kYellow, 22, dead.radius * 1.6, 1.4);
+        add_shake(1.0);
+        punch(dead.pos, 0.24);
+        slow_t_ = kSlowTime;
+        bullets_.erase(std::remove_if(bullets_.begin(), bullets_.end(), [](const Bullet &b) { return b.hostile; }), bullets_.end());
+    } else if (dead.kind == Kind::Pod) {
+        events_.push_back(Event::PodDown);
+        rings_.push_back({dead.pos, 0.0, 0.5, dead.radius * 2.6, kOrange});
+        add_shake(0.22);
+        punch(dead.pos, 0.07);
+    } else if (large && dead.size >= 3) {
+        punch(dead.pos, 0.045);
+    }
     add_shake(dead.kind == Kind::Crate ? 0.0 : (large ? 0.34 : 0.12));
     debris(dead.pos, dead.vel, dead.kind == Kind::Crate && dead.size >= 2 ? kYellow : kind_color(dead.kind),
            large ? 7 : (dead.radius >= 17 ? 5 : 3), dead.radius * 0.95);
@@ -406,6 +616,26 @@ void Game::destroy_enemy(size_t index)
             const double a = heading + side * kPi * 0.5;
             kids.push_back(make_enemy(Kind::Dart, 1, dead.pos, from_angle(a) * (120 * plan_.speed)));
         }
+    } else if (dead.kind == Kind::Pod) {
+        // The pod peels off into the enemy it was carrying, flung outward from the core.
+        Vec2 out = from_angle(rng_.range(0, 2 * kPi));
+        if (const Enemy *c = core()) {
+            const Vec2 d = torus_delta(c->pos, dead.pos, w_, h_);
+            if (length(d) > 1e-6) out = d * (1.0 / length(d));
+        }
+        Enemy k = make_enemy(pod_peel(dead.slot), 2, dead.pos + out * 20.0, out * (110.0 * plan_.speed) + dead.vel);
+        enemies_.push_back(k);
+    }
+    if ((dead.kind == Kind::Cube || dead.kind == Kind::Frame) && kids.size() == 2 && split_flashes_.size() < 16) {
+        SplitFlash f;
+        f.pos = dead.pos;
+        for (int i = 0; i < 2; ++i) {
+            const double l = std::max(1e-6, length(kids[size_t(i)].vel));
+            f.dir[i] = kids[size_t(i)].vel * (1.0 / l);
+        }
+        f.radius = dead.radius * 0.45;
+        f.color = kind_color(dead.kind);
+        split_flashes_.push_back(f);
     }
     family_kill(dead);
     if (kids.size() >= 2) {
@@ -465,6 +695,10 @@ void Game::lose_ship()
     }
     shield_on_ = false;
     lives_ = std::max(0, lives_ - 1);
+    if (lives_ == 0) {
+        slow_t_ = kSlowTime;
+        punch(ship_.pos, 0.15);
+    }
     events_.push_back(Event::ShipLost);
     phase_ = Phase::Dying;
     phase_t_ = 0.0;
@@ -505,11 +739,11 @@ void Game::update_ships(const Input &in)
     if (phase_ == Phase::Tunnel) {
         // Hyperspace: the ship holds the centre, nose up; the stick only leans the tunnel.
         shield_on_ = false;
-        shield_ = std::min(1.0, shield_ + kShieldRecharge * kStep);
-        lean_ += (clamp(in.turn, -1.0, 1.0) - lean_) * std::min(1.0, 4.0 * kStep);
+        shield_ = std::min(1.0, shield_ + kShieldRecharge * dt_);
+        lean_ += (clamp(in.turn, -1.0, 1.0) - lean_) * std::min(1.0, 4.0 * dt_);
         ship_.vel = {0, 0};
         ship_.pos = {w_ * 0.5, h_ * 0.5};
-        ship_.angle += angle_diff(ship_.angle, -kPi * 0.5) * std::min(1.0, 6.0 * kStep);
+        ship_.angle += angle_diff(ship_.angle, -kPi * 0.5) * std::min(1.0, 6.0 * dt_);
         ship_.thrusting = true;
         fire_held_ = in.fire;
         return;
@@ -517,30 +751,30 @@ void Game::update_ships(const Input &in)
     const bool can_fly = ship_.alive && phase_ != Phase::Dying && phase_ != Phase::GameOver && phase_ != Phase::Respawn;
     shield_on_ = can_fly && in.shield && shield_ > 0.02;
     if (shield_on_) {
-        shield_ = std::max(0.0, shield_ - kShieldDrain * kStep);
+        shield_ = std::max(0.0, shield_ - kShieldDrain * dt_);
     } else {
-        shield_ = std::min(1.0, shield_ + kShieldRecharge * kStep);
+        shield_ = std::min(1.0, shield_ + kShieldRecharge * dt_);
     }
     if (!can_fly) {
         fire_held_ = in.fire;
         return;
     }
     const double turn = clamp(in.turn, -1.0, 1.0);
-    const double drag = std::exp(-kDrag * kStep);
+    const double drag = std::exp(-kDrag * dt_);
     bool want_fire = false;
     if (in.fire && (!fire_held_ ? ship_.fire_cool <= kAutoFire - kFireGap : ship_.fire_cool <= 0.0)) {
         want_fire = true;
     }
     fire_held_ = in.fire;
 
-    ship_.angle += turn * kTurnRate * kStep;
-    if (in.thrust) ship_.vel = ship_.vel + from_angle(ship_.angle) * (kThrust * kStep);
+    ship_.angle += turn * kTurnRate * dt_;
+    if (in.thrust) ship_.vel = ship_.vel + from_angle(ship_.angle) * (kThrust * dt_);
     ship_.vel = ship_.vel * drag;
     const double sp = length(ship_.vel);
     if (sp > kMaxSpeed) ship_.vel = ship_.vel * (kMaxSpeed / sp);
-    ship_.pos = wrap_point(ship_.pos + ship_.vel * kStep, w_, h_);
+    ship_.pos = wrap_point(ship_.pos + ship_.vel * dt_, w_, h_);
     ship_.thrusting = in.thrust;
-    ship_.fire_cool = std::max(0.0, ship_.fire_cool - kStep);
+    ship_.fire_cool = std::max(0.0, ship_.fire_cool - dt_);
     if (want_fire) {
         fire();
         ship_.fire_cool = kAutoFire;
@@ -561,9 +795,9 @@ void Game::update_enemies()
     for (size_t i = 0; i < count; ++i) {
         Enemy &e = enemies_[i];
         if (!e.alive) continue;
-        e.rx += e.vrx * kStep;
-        e.ry += e.vry * kStep;
-        e.rz += e.vrz * kStep;
+        e.rx += e.vrx * dt_;
+        e.ry += e.vry * dt_;
+        e.rz += e.vrz * dt_;
         Vec2 tp;
         switch (e.kind) {
         case Kind::Shard:
@@ -574,25 +808,38 @@ void Game::update_enemies()
                 const double top = (dart ? 250.0 : 150.0) * plan_.speed;
                 Vec2 d = torus_delta(e.pos, tp, w_, h_);
                 const double len = std::max(1.0, length(d));
-                e.vel = e.vel + d * (accel * kStep / len);
+                e.vel = e.vel + d * (accel * dt_ / len);
                 const double sp = length(e.vel);
                 if (sp > top) e.vel = e.vel * (top / sp);
                 if (dart) e.rz = std::atan2(e.vel.y, e.vel.x);
             }
             break;
         case Kind::Gyro: {
-            e.timer += kStep;
+            e.timer += dt_;
             const double sign = std::fmod(e.timer, 6.0) < 3.0 ? 1.0 : -1.0;
-            e.vel = rotate(e.vel, sign * 0.9 * kStep);
+            e.vel = rotate(e.vel, sign * 0.9 * dt_);
             break;
         }
-        case Kind::Prism:
-            e.timer -= kStep;
+        case Kind::Core:
+            update_boss(e);
+            break;
+        case Kind::Pod:
+        case Kind::Prism: {
+            if (e.kind == Kind::Pod && (!pod_fires(e.slot) || phase_ != Phase::Playing)) break;
+            e.timer -= dt_;
+            if (e.timer < kTelegraph && std::isnan(e.aim) && target(e.pos, &tp)) {
+                // Lock the aim when the telegraph starts, so what it shows is where it shoots.
+                const Vec2 d = torus_delta(e.pos, tp, w_, h_);
+                e.aim = std::atan2(d.y, d.x);
+            }
             if (e.timer <= 0.0) {
-                e.timer = plan_.prism_fire;
+                e.timer = e.kind == Kind::Pod ? 3.2 + 0.4 * (e.slot % 2) : plan_.prism_fire;
                 if (phase_ == Phase::Playing && target(e.pos, &tp)) {
-                    Vec2 d = torus_delta(e.pos, tp, w_, h_);
-                    const double a = std::atan2(d.y, d.x) + rng_.range(-0.12, 0.12);
+                    if (std::isnan(e.aim)) {
+                        const Vec2 d = torus_delta(e.pos, tp, w_, h_);
+                        e.aim = std::atan2(d.y, d.x);
+                    }
+                    const double a = e.aim + rng_.range(-0.12, 0.12) * (e.kind == Kind::Prism ? 1.0 : 0.4);
                     Bullet b;
                     b.pos = e.pos + from_angle(a) * (e.radius + 4);
                     b.vel = from_angle(a) * 300.0;
@@ -601,19 +848,31 @@ void Game::update_enemies()
                     bullets_.push_back(b);
                     events_.push_back(Event::EnemyShot);
                 }
+                e.aim = std::nan("");
             }
             break;
+        }
         case Kind::Crate:
-            e.timer += kStep;
+            e.timer += dt_;
             break;
         default:
             break;
         }
         if (e.kind == Kind::Crate) {
-            e.pos = e.pos + e.vel * kStep;  // crosses once, no wrap
+            e.pos = e.pos + e.vel * dt_;  // crosses once, no wrap
             if (e.pos.x < -60 || e.pos.x > w_ + 60 || e.timer > 20) e.alive = false;
-        } else {
-            e.pos = wrap_point(e.pos + e.vel * kStep, w_, h_);
+        } else if (e.kind != Kind::Pod || !core()) {
+            e.pos = wrap_point(e.pos + e.vel * dt_, w_, h_);
+        }
+        e.flash = std::max(0.0, e.flash - dt_);
+    }
+    // The pods ride the core's rim, so the whole mothership wraps as one piece.
+    if (const Enemy *c = core()) {
+        const int n = boss_pods(sector());
+        for (auto &p : enemies_) {
+            if (!p.alive || p.kind != Kind::Pod) continue;
+            p.pos = wrap_point(c->pos + from_angle(c->rz + 2 * kPi * p.slot / n) * kPodOrbit, w_, h_);
+            p.vel = c->vel;
         }
     }
 }
@@ -621,20 +880,28 @@ void Game::update_enemies()
 void Game::update_bullets()
 {
     for (auto &b : bullets_) {
-        const Vec2 step = b.vel * kStep;
+        const Vec2 step = b.vel * dt_;
         const Vec2 from = b.pos;
         b.pos = wrap_point(b.pos + step, w_, h_);
-        b.life -= kStep;
+        b.life -= dt_;
         if (b.life <= 0) continue;
         if (!b.hostile) {
             for (size_t i = 0; i < enemies_.size(); ++i) {
                 const Enemy &e = enemies_[i];
                 if (!e.alive) continue;
                 if (swept_hit(from, step, e.pos, e.radius, w_, h_)) {
-                    spark(b.pos, e.kind == Kind::Crate ? kYellow : kWhite);
                     ++wave_hits_;
-                    destroy_enemy(i);
                     b.life = 0;
+                    if (e.kind == Kind::Core && pods_left() > 0) {
+                        // The core is shielded until every pod is gone.
+                        spark(b.pos, kCyan, 6, 16);
+                        events_.push_back(Event::BossShield);
+                    } else if (e.hp > 1) {
+                        hit_part(i, b.pos);
+                    } else {
+                        spark(b.pos, e.kind == Kind::Crate ? kYellow : kWhite);
+                        destroy_enemy(i);
+                    }
                     break;
                 }
             }
@@ -696,6 +963,25 @@ void Game::collide()
             destroy_enemy(i);
             continue;
         }
+        if (e.kind == Kind::Core || e.kind == Kind::Pod) {
+            // Mothership parts do not budge: a shielded ship bounces off, an open one is lost.
+            if (shield_on_) {
+                Vec2 n = torus_delta(e.pos, ship_.pos, w_, h_);
+                const double len = std::max(1e-6, length(n));
+                n = n * (1.0 / len);
+                const double closing = dot(ship_.vel - e.vel, n);
+                if (closing < 0) ship_.vel = ship_.vel - n * (2.0 * closing);
+                ship_.pos = wrap_point(e.pos + n * (r + e.radius * 0.85 + 1.0), w_, h_);
+                shield_ = std::max(0.0, shield_ - 0.08);
+                events_.push_back(Event::ShieldBump);
+                spark(e.pos + n * (e.radius * 0.85), kCyan, 6, 14);
+                add_shake(0.15);
+            } else if (invuln_ <= 0) {
+                lose_ship();
+                return;
+            }
+            continue;
+        }
         if (shield_on_) {
             Vec2 n = torus_delta(ship_.pos, e.pos, w_, h_);
             const double len = std::max(1e-6, length(n));
@@ -743,9 +1029,13 @@ void Game::step(const Input &in)
 {
     events_.clear();
     const bool fire_edge = in.fire && !fire_held_;
-    phase_t_ += kStep;
-    if (phase_ != Phase::GameOver) play_time_ += kStep;
-    if (invuln_ > 0) invuln_ = std::max(0.0, invuln_ - kStep);
+    // Slow motion stretches game time; the punch and slow-mo clocks run in real time.
+    dt_ = slow_motion() ? kStep * kSlowFactor : kStep;
+    slow_t_ = std::max(0.0, slow_t_ - kStep);
+    punch_t_ += kStep;
+    phase_t_ += dt_;
+    if (phase_ != Phase::GameOver) play_time_ += dt_;
+    if (invuln_ > 0) invuln_ = std::max(0.0, invuln_ - dt_);
 
     update_ships(in);
     update_enemies();
@@ -753,23 +1043,23 @@ void Game::step(const Input &in)
     collide();
     graze();
 
-    shake_ = std::max(0.0, shake_ - kShakeDecay * kStep);
+    shake_ = std::max(0.0, shake_ - kShakeDecay * dt_);
     if (tip_ != 0) {
-        tip_t_ += kStep;
+        tip_t_ += dt_;
         if (tip_t_ > kCrateTip) tip_ = 0;
     }
     for (auto &d : debris_) {
-        d.pos = wrap_point(d.pos + d.vel * kStep, w_, h_);
-        d.vel = d.vel * std::exp(-0.8 * kStep);
-        d.angle += d.spin * kStep;
-        d.life += kStep;
+        d.pos = wrap_point(d.pos + d.vel * dt_, w_, h_);
+        d.vel = d.vel * std::exp(-0.8 * dt_);
+        d.angle += d.spin * dt_;
+        d.life += dt_;
     }
     debris_.erase(std::remove_if(debris_.begin(), debris_.end(), [](const Debris &d) { return d.life >= d.max_life; }), debris_.end());
-    for (auto &s : sparks_) s.life += kStep;
+    for (auto &s : sparks_) s.life += dt_;
     sparks_.erase(std::remove_if(sparks_.begin(), sparks_.end(), [](const Spark &s) { return s.life >= s.max_life; }), sparks_.end());
     for (auto &pp : popups_) {
-        pp.life += kStep;
-        pp.pos.y -= 26.0 * kStep;
+        pp.life += dt_;
+        pp.pos.y -= 26.0 * dt_;
     }
     popups_.erase(std::remove_if(popups_.begin(), popups_.end(), [](const Popup &pp) { return pp.life >= pp.max_life; }), popups_.end());
     families_.erase(std::remove_if(families_.begin(), families_.end(),
@@ -777,15 +1067,38 @@ void Game::step(const Input &in)
                     families_.end());
 
     for (auto &s : shards_) {
-        s.pos = wrap_point(s.pos + s.vel * kStep, w_, h_);
-        s.vel = s.vel * std::exp(-1.2 * kStep);
-        s.angle += s.spin * kStep;
-        s.life += kStep;
+        s.pos = wrap_point(s.pos + s.vel * dt_, w_, h_);
+        s.vel = s.vel * std::exp(-1.2 * dt_);
+        s.angle += s.spin * dt_;
+        s.life += dt_;
     }
     shards_.erase(std::remove_if(shards_.begin(), shards_.end(), [](const Shard &s) { return s.life >= s.max_life; }), shards_.end());
-    for (auto &r : rings_) r.life += kStep;
+    for (auto &r : rings_) r.life += dt_;
+    for (auto &f : split_flashes_) f.life += dt_;
+    split_flashes_.erase(std::remove_if(split_flashes_.begin(), split_flashes_.end(), [](const SplitFlash &f) { return f.life >= f.max_life; }),
+                         split_flashes_.end());
+    for (auto &gt : gates_) gt.t += dt_;
+    for (size_t i = 0; i < gates_.size();) {
+        if (gates_[i].t < kGateTime) {
+            ++i;
+            continue;
+        }
+        const Gate gt = gates_[i];
+        gates_.erase(gates_.begin() + long(i));
+        const double sp = gt.kind == Kind::Gyro ? 110.0 : (gt.kind == Kind::Prism ? 42.0 : 60.0);
+        enemies_.push_back(make_enemy(gt.kind, gt.size, gt.pos, from_angle(rng_.range(0, 2 * kPi)) * (sp * plan_.speed)));
+        rings_.push_back({gt.pos, 0.0, 0.45, 70.0, kCyan});
+        spark(gt.pos, kWhite, 10, 26);
+    }
     rings_.erase(std::remove_if(rings_.begin(), rings_.end(), [](const Ring &r) { return r.life >= r.max_life; }), rings_.end());
     enemies_.erase(std::remove_if(enemies_.begin(), enemies_.end(), [](const Enemy &e) { return !e.alive; }), enemies_.end());
+
+    if (red_alert() && !alerted_) {
+        alerted_ = true;
+        events_.push_back(Event::RedAlert);
+    } else if (!red_alert() && lives_ > 1) {
+        alerted_ = false;
+    }
 
     switch (phase_) {
     case Phase::WaveIntro:
@@ -796,12 +1109,21 @@ void Game::step(const Input &in)
         }
         break;
     case Phase::Playing:
+        if (!reserve_.empty()) {
+            gate_timer_ -= dt_;
+            int on_field = 0;
+            for (const auto &e : enemies_) on_field += e.alive && kind_counts_for_wave(e.kind);
+            if (gate_timer_ <= 0.0 || (on_field == 0 && gates_.empty())) {
+                open_gate();
+                gate_timer_ = rng_.range(2.6, 4.0);
+            }
+        }
         if (enemies_left() == 0) {
             clear_wave();
         } else if (plan_.crate_chance > 0) {
             bool crate = false;
             for (const auto &e : enemies_) crate = crate || e.kind == Kind::Crate;
-            if (!crate && rng_.unit() < plan_.crate_chance * kStep) spawn_crate();
+            if (!crate && rng_.unit() < plan_.crate_chance * dt_) spawn_crate();
         }
         break;
     case Phase::Dying:
