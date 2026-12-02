@@ -7,10 +7,13 @@
 #include "app.hpp"
 #include "check.hpp"
 #include "draw.hpp"
+#include "input.hpp"
+#include "stroke_font.hpp"
 
 #include <algorithm>
 #include <cairo.h>
 #include <cmath>
+#include <filesystem>
 
 using namespace space;
 
@@ -228,6 +231,311 @@ TEST(ls28_resize_moves_effects)
     for (size_t i = 0; i < fx.size(); ++i) CHECK_NEAR(g.split_flashes()[i].pos.x, fx[i] * 0.5, 1e-6);
     CHECK_NEAR(g.punch_focus().x, pf.x * 0.5, 1e-6);
     CHECK(!rx.empty());
+}
+
+static Pad press(bool Pad::*f)
+{
+    Pad p;
+    p.*f = true;
+    return p;
+}
+
+// End a run on the spot with a qualifying score and wait for the given screen.
+static void die_with(App &app, long score, Screen until)
+{
+    app.game_mut()->add_score(score);
+    app.game_mut()->set_lives(1);
+    app.game_mut()->set_invulnerable(0);
+    app.game_mut()->lose_ship();
+    for (int i = 0; i < 60 * 10 && app.screen() != until; ++i) {
+        Pad held;
+        held.game.fire = true;  // the player is still holding fire
+        app.tick(held);
+    }
+}
+
+// LS-02: fire held through the death (key repeat or a held button) does not
+// sign "AAA" and skip the table: entry waits for a release and its first second.
+TEST(ls02_held_fire_does_not_sign_initials)
+{
+    App app("", 1.6);
+    app.start_game();
+    for (int i = 0; i < 130; ++i) app.tick(Pad{});
+    die_with(app, 4321, Screen::Entry);
+    CHECK(app.screen() == Screen::Entry);
+    // Key repeat: confirm presses keep arriving while fire is held.
+    for (int i = 0; i < 120; ++i) {
+        Pad p;
+        p.game.fire = true;
+        p.confirm = i % 2 == 0;
+        p.any = p.confirm;
+        app.tick(p);
+    }
+    CHECK(app.screen() == Screen::Entry);
+    CHECK(app.entry_pos() == 0);
+    CHECK(app.scores().entries().empty());
+    // Mashed straight after letting go: still the first second.
+    App b("", 1.6);
+    b.start_game();
+    for (int i = 0; i < 130; ++i) b.tick(Pad{});
+    die_with(b, 4321, Screen::Entry);
+    for (int i = 0; i < 50; ++i) b.tick(i % 4 == 0 ? press(&Pad::confirm) : Pad{});
+    CHECK(b.entry_pos() == 0);
+    // After that, a deliberate signing works.
+    for (int i = 0; i < 20; ++i) b.tick(Pad{});
+    for (int i = 0; i < 3; ++i) b.tick(press(&Pad::confirm));
+    CHECK(b.screen() == Screen::Scores);
+    CHECK(b.scores().entries().size() == 1);
+}
+
+// LS-10: RESTART or QUIT TO TITLE from the pause menu still records a qualifying score.
+TEST(ls10_pause_quit_and_restart_keep_the_score)
+{
+    for (int which = 0; which < 2; ++which) {
+        App app("", 1.6);
+        app.start_game();
+        for (int i = 0; i < 10; ++i) app.tick(Pad{});
+        app.game_mut()->add_score(25000);
+        app.tick(press(&Pad::pause));
+        const int downs = which == 0 ? 3 : 1;  // QUIT TO TITLE, RESTART
+        for (int i = 0; i < downs; ++i) app.tick(press(&Pad::down));
+        app.tick(press(&Pad::confirm));
+        CHECK(app.screen() == Screen::Entry);
+        for (int i = 0; i < 70; ++i) app.tick(Pad{});
+        for (int i = 0; i < 3; ++i) app.tick(press(&Pad::confirm));
+        CHECK(app.scores().entries().size() == 1 && app.scores().entries()[0].score == 25000);
+        if (which == 0) {
+            CHECK(app.screen() == Screen::Scores);
+        } else {
+            CHECK(app.screen() == Screen::Play);
+            CHECK(app.game()->score() == 0);  // a fresh run
+        }
+    }
+    // A zero score quits straight to the title as before.
+    App z("", 1.6);
+    z.start_game();
+    z.tick(press(&Pad::pause));
+    for (int i = 0; i < 3; ++i) z.tick(press(&Pad::down));
+    z.tick(press(&Pad::confirm));
+    CHECK(z.screen() == Screen::Title);
+}
+
+// LS-22: the pause menu has OPTIONS; BACK returns to the paused run.
+TEST(ls22_pause_options_and_back)
+{
+    App app("", 1.6);
+    app.start_game();
+    for (int i = 0; i < 30; ++i) app.tick(Pad{});
+    const double t = app.game()->play_time();
+    app.tick(press(&Pad::pause));
+    app.tick(press(&Pad::down));
+    app.tick(press(&Pad::down));
+    CHECK(app.pause_index() == int(PauseItem::Options));
+    app.tick(press(&Pad::confirm));
+    CHECK(app.screen() == Screen::Options);
+    CHECK(app.options_from_pause());
+    for (int i = 0; i < 30; ++i) app.tick(Pad{});
+    app.tick(press(&Pad::back));
+    CHECK(app.screen() == Screen::Pause);
+    CHECK(app.game()->play_time() == t);  // still frozen
+    // The BACK row does the same.
+    app.tick(press(&Pad::confirm));
+    CHECK(app.screen() == Screen::Options);
+    for (int i = 0; i < int(app.option_items().size()) - 1; ++i) app.tick(press(&Pad::down));
+    CHECK(app.option_items()[size_t(app.option_index())] == TitleItem::Back);
+    app.tick(press(&Pad::confirm));
+    CHECK(app.screen() == Screen::Pause);
+    // Pause panel draws.
+    cairo_surface_t *s = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1280, 800);
+    cairo_t *cr = cairo_create(s);
+    DrawOptions o;
+    draw_app(cr, 1280, 800, app, o);
+    cairo_destroy(cr);
+    cairo_surface_destroy(s);
+}
+
+// LS-20: fullscreen is reachable from a gamepad (OPTIONS), not only F11.
+TEST(ls20_fullscreen_option)
+{
+    App app("", 1.6);
+    const auto &it = app.option_items();
+    const auto f = std::find(it.begin(), it.end(), TitleItem::Fullscreen);
+    CHECK(f != it.end());
+    app.tick(press(&Pad::down));
+    app.tick(press(&Pad::down));
+    app.tick(press(&Pad::down));
+    app.tick(press(&Pad::confirm));
+    CHECK(app.screen() == Screen::Options);
+    for (int i = 0; i < int(f - it.begin()); ++i) app.tick(press(&Pad::down));
+    CHECK(app.label(TitleItem::Fullscreen) == "FULLSCREEN: OFF");
+    app.tick(press(&Pad::confirm));
+    CHECK(app.take_fullscreen_request());
+    CHECK(!app.take_fullscreen_request());
+    app.set_fullscreen_state(true);
+    CHECK(app.label(TitleItem::Fullscreen) == "FULLSCREEN: ON");
+    // The controls rows mention the D-pad for thrust and shield.
+    const auto rows = control_rows(PadKind::Xbox);
+    CHECK(rows[1].pad.find("D-PAD UP") != std::string::npos);
+    CHECK(rows[3].pad.find("D-PAD DOWN") != std::string::npos);
+    CHECK(rows.back().pad == "IN OPTIONS");
+}
+
+// LS-14: the story is per session: it is not saved in the settings.
+TEST(ls14_story_once_per_session)
+{
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "lunduke-space-test-story";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    {
+        App app(dir.string(), 1.6);
+        app.tick(press(&Pad::confirm));
+        CHECK(app.screen() == Screen::Story);
+        app.tick(press(&Pad::confirm));
+        CHECK(app.screen() == Screen::Play);
+        CHECK(app.story_seen());
+    }
+    {
+        App app(dir.string(), 1.6);  // the next launch
+        CHECK(!app.story_seen());
+        app.tick(press(&Pad::confirm));
+        CHECK(app.screen() == Screen::Story);
+    }
+    fs::remove_all(dir);
+}
+
+// LS-32: after the first epilogue of a session, a run that only downed
+// motherships gets it again only for a new best.
+TEST(ls32_ending_once_per_session)
+{
+    App app("", 1.6);
+    auto run = [&](long score) {
+        app.start_game();
+        app.game_mut()->add_score(score);
+        // Down a mothership.
+        Game *g = app.game_mut();
+        g->start_wave(5);
+        for (int i = 0; i < 300 && g->phase() == Phase::WaveIntro; ++i) app.tick(Pad{});
+        for (int k = 0; k < 400 && g->core(); ++k) {
+            for (size_t i = 0; i < g->enemies().size(); ++i) {
+                if (g->enemies()[i].kind == Kind::Pod || g->enemies()[i].kind == Kind::Core) {
+                    g->destroy_enemy(i);
+                    break;
+                }
+            }
+        }
+        CHECK(g->bosses_down() == 1);
+        g->set_lives(1);
+        g->set_invulnerable(0);
+        g->lose_ship();
+        bool ending = false;
+        for (int i = 0; i < 60 * 10 && app.screen() != Screen::Entry && app.screen() != Screen::Scores; ++i) {
+            app.tick(Pad{});
+            ending |= app.screen() == Screen::Ending;
+            if (app.screen() == Screen::Ending && app.screen_time() > 1.0) app.tick(press(&Pad::confirm));
+        }
+        if (app.screen() == Screen::Entry) {
+            for (int i = 0; i < 70; ++i) app.tick(Pad{});
+            for (int i = 0; i < 3; ++i) app.tick(press(&Pad::confirm));
+        }
+        return ending;
+    };
+    CHECK(run(5000));     // the first one this session
+    CHECK(app.ending_shown());
+    CHECK(!run(1000));    // not a new best: straight on
+    CHECK(run(90000));    // a new best gets it again
+}
+
+// LS-23: a stick push (a menu direction) leaves the attract demo.
+TEST(ls23_stick_leaves_the_demo)
+{
+    App app("", 1.6);
+    for (int i = 0; i < 60 * 40 && app.screen() != Screen::Demo; ++i) app.tick(Pad{});
+    CHECK(app.screen() == Screen::Demo);
+    app.tick(press(&Pad::left));
+    CHECK(app.screen() == Screen::Title);
+}
+
+// LS-08: a round stick dead zone, and no thrust from a diagonal push.
+TEST(ls08_stick_deadzone_and_thrust_cone)
+{
+    CHECK(stick_turn(0.2, 0.0) == 0.0);
+    CHECK(stick_turn(0.15, 0.15) == 0.0);  // inside the round zone
+    CHECK_NEAR(stick_turn(1.0, 0.0), 1.0, 1e-9);
+    CHECK_NEAR(stick_turn(-1.0, 0.0), -1.0, 1e-9);
+    CHECK(stick_turn(0.5, 0.0) > 0.3 && stick_turn(0.5, 0.0) < 0.36);
+    // Turn is continuous across the dead-zone edge.
+    CHECK(stick_turn(0.26, 0.0) < 0.02);
+    CHECK(!stick_thrust(-0.71, -0.71));  // 45 degrees: turning, not thrusting
+    CHECK(stick_thrust(0.0, -0.9));
+    CHECK(stick_thrust(-0.3, -0.9));     // ~18 degrees off up
+    CHECK(!stick_thrust(0.0, -0.5));     // not pushed far enough
+    const Input in = merge_pads({RawPad{-0.71, -0.71}}, Input{});
+    CHECK(!in.thrust && in.turn < -0.5);
+}
+
+// LS-03 / LS-31: every pad drives the game; the strongest stick wins.
+TEST(ls03_all_pads_drive_the_game)
+{
+    RawPad a, b;
+    b.south = true;
+    b.rt = 1.0;
+    b.lx = -1.0;
+    Input in = merge_pads({a, b}, Input{});
+    CHECK(in.fire && in.thrust && in.turn < -0.99);
+    RawPad c;
+    c.east = true;
+    in = merge_pads({a, b, c}, Input{});
+    CHECK(in.shield);
+    RawPad d;
+    d.lx = 0.3;  // a lightly drifting stick does not cancel a full push on another pad
+    in = merge_pads({d, b}, Input{});
+    CHECK(in.turn < -0.99);
+    Input kb;
+    kb.turn = 1.0;
+    in = merge_pads({}, kb);
+    CHECK(in.turn == 1.0);
+    CHECK(stick_menu_dir(0, -0.9) == -1 && stick_menu_dir(0.9, 0.1) == 2 && stick_menu_dir(0.3, 0.3) == 0);
+}
+
+// LS-21: prompts name the buttons of the pad in use.
+TEST(ls21_button_names_by_pad)
+{
+    CHECK(std::string(button_label(PadKind::Xbox, PadButton::South)) == "A");
+    CHECK(std::string(button_label(PadKind::PlayStation, PadButton::South)) == "CROSS");
+    CHECK(std::string(button_label(PadKind::PlayStation, PadButton::West)) == "SQUARE");
+    CHECK(std::string(button_label(PadKind::PlayStation, PadButton::Start)) == "OPTIONS");
+    CHECK(std::string(button_label(PadKind::SteamDeck, PadButton::RightTrigger)) == "R2");
+    CHECK(std::string(button_label(PadKind::SteamDeck, PadButton::Start)) == "MENU");
+    CHECK(std::string(button_label(PadKind::Switch, PadButton::South)) == "B");
+    CHECK(control_rows(PadKind::PlayStation)[2].pad == "CROSS / SQUARE");
+    CHECK(control_rows(PadKind::Xbox)[2].pad == "A / X");
+    CHECK(control_rows(PadKind::SteamDeck)[1].pad.rfind("R2 / R1", 0) == 0);
+    // Every row fits the controls screen at the narrowest world width.
+    for (int k = 0; k < 5; ++k)
+        for (const auto &r : control_rows(PadKind(k))) CHECK(text_units(r.pad) * 16 / kGlyphH < App::world_width_for(1.0) * 0.5 - 20);
+    App app("", 1.6);
+    app.set_pad_kind(PadKind::PlayStation);
+    CHECK(app.pad_kind() == PadKind::PlayStation);
+}
+
+// LS-06 / LS-17: frame pacing. A long gap (suspend) runs no catch-up and
+// reports a stall; normal frames run the right steps and expose alpha.
+TEST(ls06_pacer_stall_and_alpha)
+{
+    FramePacer p;
+    CHECK(p.advance(kStep) == 1);
+    CHECK(p.advance(600.0) == 0);  // ten minutes asleep
+    CHECK(p.stalled());
+    CHECK(p.advance(kStep) == 1);
+    CHECK(!p.stalled());
+    int total = 0;
+    for (int i = 0; i < 120; ++i) total += p.advance(1.0 / 120.0);  // 120 Hz
+    CHECK(total == 60);
+    CHECK(p.alpha() >= 0.0 && p.alpha() < 1.0);
+    FramePacer q;
+    CHECK(q.advance(0.2) == 8);  // a heavy hitch below the stall gap: capped, backlog dropped
+    CHECK(q.alpha() < 1.0);
 }
 
 TEST_MAIN()

@@ -9,6 +9,7 @@ lunduke_space_core = static_library(
   'app.cpp',
   'draw.cpp',
   'crt.cpp',
+  'input.cpp',
   dependencies: [cairo_dep, thread_dep],
 )
 lunduke_space_core_dep = declare_dependency(

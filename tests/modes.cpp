@@ -165,6 +165,7 @@ TEST(each_mode_keeps_its_own_table_and_the_mode_is_saved)
         app.game_mut()->lose_ship();
         for (int i = 0; i < 60 * 10 && app.screen() != Screen::Entry; ++i) app.tick(Pad{});
         CHECK(app.screen() == Screen::Entry);
+        for (int i = 0; i < 60; ++i) app.tick(Pad{});  // entry ignores confirm for its first second
         for (int i = 0; i < 3; ++i) app.tick(press(&Pad::confirm));
         CHECK(app.screen() == Screen::Scores);
         CHECK(app.scores().entries().size() == 1 && app.scores().entries()[0].score == 777);
@@ -201,8 +202,7 @@ TEST(intro_plays_once_skips_and_runs_out)
     CHECK(app.screen() == Screen::Play);
     app.tick(press(&Pad::pause));
     // Quit to the title, play again: no story the second time.
-    app.tick(press(&Pad::down));
-    app.tick(press(&Pad::down));
+    for (int i = 0; i < 3; ++i) app.tick(press(&Pad::down));  // QUIT TO TITLE
     app.tick(press(&Pad::confirm));
     CHECK(app.screen() == Screen::Title);
     app.tick(press(&Pad::confirm));

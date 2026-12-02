@@ -52,8 +52,10 @@ Scoring extras, all built on the same verbs (turn, thrust, fire, shield):
   or **BOSS RUSH** (the first four motherships back to back). Each mode keeps
   its own high-score table.
 - **Story**: a skippable vector intro plays before the first game of a
-  session (and in the attract loop). A run that wins its course or downs a
-  mothership ends with a short epilogue scaled to how far you got.
+  session, each time the game is started (and in the attract loop). A run that wins its course or downs a
+  mothership ends with a short epilogue scaled to how far you got (after the
+  first one in a session, a run that only downed motherships gets it again
+  for a new best).
 - **Mission computer**: a faint instrument strip along the bottom shows the
   sector and its five wave pips (the mothership pip is a hexagon), threat
   pips, hostiles left and the mode's readout (hit rate, time left, course or
@@ -66,18 +68,26 @@ Scoring extras, all built on the same verbs (turn, thrust, fire, shield):
 | Action | Keyboard | Gamepad / Steam Deck |
 | --- | --- | --- |
 | Rotate | Left / Right, A / D | Left stick, D-pad |
-| Thrust | Up, W | R2, RB, stick up |
+| Thrust | Up, W | R2, RB, D-pad up, stick pushed straight up |
 | Fire | Space, Ctrl | A, X |
-| Shield | Down, S, Shift | B, L2, LB |
+| Shield | Down, S, Shift | B, L2, LB, D-pad down |
 | Pause | Esc, P | Menu (Start) |
 | Sound on/off | M | OPTIONS |
-| Display (Vector / CRT Color TV / CRT B&W TV) | C | Y, or OPTIONS |
+| Display (Vector / CRT Color TV / CRT B&W TV) | C (in menus) | Y (in menus), or OPTIONS |
 | Shake and flicker on/off | F | OPTIONS |
 | Beam look (XY / flat) | | OPTIONS |
 | Music and effects volume | | OPTIONS |
-| Fullscreen | F11 | |
+| Fullscreen | F11 | OPTIONS |
 
-Settings live on the title menu's **OPTIONS** screen.
+Every connected gamepad works at once (a docked Steam Deck with a pad
+plugged in, say), and the CONTROLS screen and prompts name the buttons of
+the pad pressed last: Xbox, PlayStation (CROSS, CIRCLE...), Switch or Steam
+Deck. The left stick has a round dead zone; it thrusts only when pushed
+within 30 degrees of straight up. The game pauses itself when the window
+loses focus, is hidden or covered (the Steam overlay), when a pad is
+unplugged, and after a suspend.
+
+Settings live on the **OPTIONS** screen, from the title menu or the pause menu.
 
 Sound is fully synthesized (nothing is loaded) and starts **off**; turning
 SOUND on also starts the music. Effects are panned left/right by where they

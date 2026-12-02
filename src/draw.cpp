@@ -3,6 +3,7 @@
 // See COPYING.
 
 #include "draw.hpp"
+#include "input.hpp"
 
 #include "models.hpp"
 #include "stroke_font.hpp"
@@ -1867,7 +1868,8 @@ void title(cairo_t *cr, int wpx, int hpx, const App &app, const DrawOptions &opt
     }
     model(L, v, ship_model(ShipModel::Kestrel), 0, 0, opt.time * 0.8, 32, rx - 70, 560);
     text_center(L, v, "KESTREL", rx - 70, 610, 11, kWhite, 0.7);
-    text_center(L, v, "STICK / ARROWS  MOVE      A / ENTER  SELECT", v.w * 0.5, kWorldH - 74, 12, kWhite, 0.6);
+    text_center(L, v, std::string("STICK / ARROWS  MOVE      ") + button_label(app.pad_kind(), PadButton::South) + " / ENTER  SELECT", v.w * 0.5,
+                kWorldH - 74, 12, kWhite, 0.6);
     text_center(L, v, "(C) 2026 LUNDUKE SPACE  -  ONE PLAYER", v.w * 0.5, kWorldH - 44, 11, kBlue, 0.8);
     L.flush(cr, v.unit, opt.glow);
 }
@@ -1950,10 +1952,12 @@ void options_screen(cairo_t *cr, int wpx, int hpx, const App &app, const DrawOpt
     case TitleItem::Sound: hint = "ALL SOUND ON OR OFF"; break;
     case TitleItem::Music: hint = "CHIP MUSIC THAT FOLLOWS THE FIGHT (NEEDS SOUND ON)"; break;
     case TitleItem::Sfx: hint = "EFFECTS, ENGINE AND SHIELD (NEEDS SOUND ON)"; break;
-    default: hint = "BACK TO THE TITLE"; break;
+    case TitleItem::Fullscreen: hint = "FULLSCREEN OR A WINDOW (F11 ON A KEYBOARD)"; break;
+    default: hint = app.options_from_pause() ? "BACK TO THE PAUSED GAME" : "BACK TO THE TITLE"; break;
     }
     text_center(L, v, hint, v.w * 0.5, kWorldH - 110, 13, kCyan, 0.8);
-    text_center(L, v, "UP / DOWN  CHOOSE      LEFT / RIGHT  CHANGE      B / ESC  BACK", v.w * 0.5, kWorldH - 70, 12, kWhite, 0.6);
+    text_center(L, v, std::string("UP / DOWN  CHOOSE      LEFT / RIGHT  CHANGE      ") + button_label(app.pad_kind(), PadButton::East) + " / ESC  BACK",
+                v.w * 0.5, kWorldH - 70, 12, kWhite, 0.6);
     L.flush(cr, v.unit, opt.glow);
 }
 
@@ -1963,28 +1967,16 @@ void controls_screen(cairo_t *cr, int wpx, int hpx, const App &app, const DrawOp
     stars(cr, v, opt.time);
     Lines L;
     text_center(L, v, "CONTROLS", v.w * 0.5, 70, 44, kYellow);
-    struct Row {
-        const char *what, *keys, *pad;
-    };
-    const Row rows[] = {
-        {"ROTATE", "LEFT RIGHT / A D", "STICK / D-PAD"},
-        {"THRUST", "UP / W", "R2 / RB / STICK UP"},
-        {"FIRE", "SPACE / CTRL", "A / X"},
-        {"SHIELD", "DOWN / S / SHIFT", "B / L2 / LB"},
-        {"PAUSE", "ESC / P", "MENU (START)"},
-        {"SOUND", "M", "OPTIONS"},
-        {"DISPLAY", "C", "Y"},
-        {"SHAKE/FLICKER", "F", "OPTIONS"},
-        {"FULLSCREEN", "F11", "-"},
-    };
+    // The gamepad column names the buttons of the pad in use (the last one pressed).
+    const auto rows = control_rows(app.pad_kind());
     const double cx = v.w * 0.5;
-    text(L, v, "KEYBOARD", cx - 170, 170, 15, kCyan);
-    text(L, v, "GAMEPAD / STEAM DECK", cx + 170, 170, 15, kCyan);
+    text(L, v, "KEYBOARD", cx - 290, 170, 15, kCyan);
+    text(L, v, std::string(pad_kind_name(app.pad_kind())) + (app.pad_kind() == PadKind::SteamDeck || app.pad_kind() == PadKind::Generic ? "" : " PAD"), cx, 170, 15, kCyan);
     double y = 220;
     for (const auto &r : rows) {
-        text(L, v, r.what, cx - 450, y, 18, kGreen);
-        text(L, v, r.keys, cx - 170, y, 16, kWhite);
-        text(L, v, r.pad, cx + 170, y, 16, kWhite);
+        text(L, v, r.what, cx - 545, y, 18, kGreen);
+        text(L, v, r.keys, cx - 290, y, 16, kWhite);
+        text(L, v, r.pad, cx, y, 16, kWhite);
         y += 56;
     }
     text_center(L, v, "PRESS FIRE", cx, kWorldH - 90, 18, kCyan, std::fmod(opt.time, 1.0) < 0.6 ? 1.0 : 0.3);
@@ -1998,9 +1990,22 @@ void overlay_text(cairo_t *cr, int wpx, int hpx, const App &app, const DrawOptio
     const Game *g = app.game();
     switch (app.screen()) {
     case Screen::Pause: {
+        // A dark framed panel keeps the playfield (and the parked ship) out of the menu text.
+        const double px0 = v.w * 0.5 - 270, px1 = v.w * 0.5 + 270, py0 = 222, py1 = 400 + (kPauseItems - 1) * 52 + 46;
+        cairo_save(cr);
+        cairo_set_source_rgba(cr, 0, 0, 0, 0.88);
+        cairo_rectangle(cr, v.X(px0), v.Y(py0), (px1 - px0) * v.scale, (py1 - py0) * v.scale);
+        cairo_fill(cr);
+        cairo_restore(cr);
+        const double k = 18;
+        auto seg = [&](double ax, double ay, double bx, double by, double al) { L.add(v.X(ax), v.Y(ay), v.X(bx), v.Y(by), kBlue, al); };
+        seg(px0 + k, py0, px1 - k, py0, 0.55); seg(px0 + k, py1, px1 - k, py1, 0.55);
+        seg(px0, py0 + k, px0, py1 - k, 0.55); seg(px1, py0 + k, px1, py1 - k, 0.55);
+        seg(px0, py0 + k, px0 + k, py0, 0.55); seg(px1 - k, py0, px1, py0 + k, 0.55);
+        seg(px0, py1 - k, px0 + k, py1, 0.55); seg(px1 - k, py1, px1, py1 - k, 0.55);
         text_center(L, v, "PAUSED", v.w * 0.5, 280, 56, kYellow);
-        const char *items[3] = {"RESUME", "RESTART", "QUIT TO TITLE"};
-        for (int i = 0; i < 3; ++i) menu_row(L, v, items[i], v.w * 0.5, 400 + i * 52, 24, i == app.pause_index(), opt.time);
+        const char *items[kPauseItems] = {"RESUME", "RESTART", "OPTIONS", "QUIT TO TITLE"};
+        for (int i = 0; i < kPauseItems; ++i) menu_row(L, v, items[i], v.w * 0.5, 400 + i * 52, 24, i == app.pause_index(), opt.time);
         break;
     }
     case Screen::GameOver: {

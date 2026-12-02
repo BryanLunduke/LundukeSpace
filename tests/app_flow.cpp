@@ -74,8 +74,7 @@ TEST(pause_resume_restart_quit)
     CHECK(app.screen() == Screen::Pause);
     Pad down;
     down.down = true;
-    app.tick(down);
-    app.tick(down);
+    for (int i = 0; i < 3; ++i) app.tick(down);  // RESUME, RESTART, OPTIONS, QUIT TO TITLE
     app.tick(press_confirm());
     CHECK(app.screen() == Screen::Title);
     CHECK(app.game() == nullptr);
@@ -99,6 +98,7 @@ TEST(game_over_to_initials_to_table)
     CHECK(app.screen() == Screen::GameOver);
     for (int i = 0; i < 200; ++i) app.tick(Pad{});
     CHECK(app.screen() == Screen::Entry);
+    for (int i = 0; i < 60; ++i) app.tick(Pad{});  // entry ignores confirm for its first second
     Pad up;
     up.up = true;
     app.tick(up);  // A -> B
