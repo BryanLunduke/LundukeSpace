@@ -87,6 +87,25 @@ int kind_points(Kind k, int size)
 
 bool kind_counts_for_wave(Kind k) { return k != Kind::Crate; }
 
+int sector_of(int wave) { return (std::max(1, wave) - 1) / kWavesPerSector + 1; }
+int wave_in_sector(int wave) { return (std::max(1, wave) - 1) % kWavesPerSector + 1; }
+bool sector_start(int wave) { return wave_in_sector(wave) == 1; }
+bool sector_end(int wave) { return wave_in_sector(wave) == kWavesPerSector; }
+int sector_theme(int sector) { return (std::max(1, sector) - 1) % kThemeCount; }
+long sector_bonus(int sector) { return 1000L * std::max(1, sector); }
+
+std::string sector_name(int sector)
+{
+    static const char *names[kThemeCount] = {"THE VECTOR BELT", "THE CYAN DRIFT", "RUST NEBULA",
+                                             "VIOLET DEEP",     "THE SCOPE",      "SOLAR GATE"};
+    sector = std::max(1, sector);
+    std::string n = names[(sector - 1) % kThemeCount];
+    const int lap = (sector - 1) / kThemeCount;  // later laps get a roman numeral
+    static const char *roman[] = {"", " II", " III", " IV", " V", " VI", " VII", " VIII", " IX", " X"};
+    if (lap > 0) n += lap < 10 ? roman[lap] : " +";
+    return n;
+}
+
 double life_crate_chance(int wave)
 {
     if (wave < 3) return 0.0;
@@ -181,12 +200,15 @@ double Game::warp() const
         return x * x * (3.0 - 2.0 * x);
     };
     if (phase_ == Phase::Rest) return smooth((phase_t_ - kRestTime * 0.45) / (kRestTime * 0.55));
+    if (phase_ == Phase::Tunnel) return 0.0;  // the tunnel draws its own streaks
     if (phase_ == Phase::WaveIntro && wave_ > 1) {
         const double k = clamp(1.0 - phase_t_ / 1.1, 0.0, 1.0);
         return k * k;
     }
     return 0.0;
 }
+
+double Game::tunnel() const { return phase_ == Phase::Tunnel ? clamp(phase_t_ / kTunnelTime, 0.0, 1.0) : 0.0; }
 
 void Game::add_shake(double trauma) { shake_ = clamp(shake_ + trauma, 0.0, 1.0); }
 
@@ -480,6 +502,18 @@ void Game::fire()
 
 void Game::update_ships(const Input &in)
 {
+    if (phase_ == Phase::Tunnel) {
+        // Hyperspace: the ship holds the centre, nose up; the stick only leans the tunnel.
+        shield_on_ = false;
+        shield_ = std::min(1.0, shield_ + kShieldRecharge * kStep);
+        lean_ += (clamp(in.turn, -1.0, 1.0) - lean_) * std::min(1.0, 4.0 * kStep);
+        ship_.vel = {0, 0};
+        ship_.pos = {w_ * 0.5, h_ * 0.5};
+        ship_.angle += angle_diff(ship_.angle, -kPi * 0.5) * std::min(1.0, 6.0 * kStep);
+        ship_.thrusting = true;
+        fire_held_ = in.fire;
+        return;
+    }
     const bool can_fly = ship_.alive && phase_ != Phase::Dying && phase_ != Phase::GameOver && phase_ != Phase::Respawn;
     shield_on_ = can_fly && in.shield && shield_ > 0.02;
     if (shield_on_) {
@@ -690,9 +724,13 @@ void Game::clear_wave()
     tally_.percent = accuracy_percent(wave_shots_, wave_hits_);
     tally_.wave_bonus = 100L * wave_;
     tally_.accuracy_bonus = accuracy_bonus(wave_shots_, wave_hits_);
+    if (sector_end(wave_)) {
+        tally_.sector = sector_of(wave_);
+        tally_.sector_bonus = sector_bonus(tally_.sector);
+    }
     events_.push_back(Event::WaveClear);
-    if (tally_.accuracy_bonus > 0) events_.push_back(Event::Bonus);
-    add_score(tally_.wave_bonus + tally_.accuracy_bonus);
+    if (tally_.accuracy_bonus > 0 || tally_.sector_bonus > 0) events_.push_back(Event::Bonus);
+    add_score(tally_.wave_bonus + tally_.accuracy_bonus + tally_.sector_bonus);
     wave_shots_ = wave_hits_ = 0;
     enemies_.clear();  // any Crate still crossing leaves with the wave
     bullets_.erase(std::remove_if(bullets_.begin(), bullets_.end(), [](const Bullet &b) { return b.hostile; }), bullets_.end());
@@ -704,6 +742,7 @@ void Game::clear_wave()
 void Game::step(const Input &in)
 {
     events_.clear();
+    const bool fire_edge = in.fire && !fire_held_;
     phase_t_ += kStep;
     if (phase_ != Phase::GameOver) play_time_ += kStep;
     if (invuln_ > 0) invuln_ = std::max(0.0, invuln_ - kStep);
@@ -781,7 +820,25 @@ void Game::step(const Input &in)
         }
         break;
     case Phase::Rest:
-        if (phase_t_ >= kRestTime) start_wave(wave_ + 1);
+        if (phase_t_ >= kRestTime) {
+            if (sector_end(wave_)) {
+                phase_ = Phase::Tunnel;
+                phase_t_ = 0.0;
+                tunnel_skipped_ = false;
+                lean_ = 0.0;
+                bullets_.clear();
+                events_.push_back(Event::TunnelStart);
+            } else {
+                start_wave(wave_ + 1);
+            }
+        }
+        break;
+    case Phase::Tunnel:
+        if (fire_edge && phase_t_ >= kTunnelSkipAfter) tunnel_skipped_ = true;
+        if (phase_t_ >= kTunnelTime || tunnel_skipped_) {
+            ship_.thrusting = false;
+            start_wave(wave_ + 1);
+        }
         break;
     case Phase::GameOver:
         break;

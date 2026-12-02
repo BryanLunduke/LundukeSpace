@@ -10,6 +10,7 @@
 #include "vec.hpp"
 
 #include <array>
+#include <string>
 #include <vector>
 
 namespace space {
@@ -22,7 +23,8 @@ enum class Kind { Cube, Frame, Spiker, Shard, Hex, Dart, Gyro, Prism, Crate };
 inline constexpr int kKindCount = 9;
 
 // Rest is the short beat after the last enemy of a wave is cleared (tally, then warp).
-enum class Phase { WaveIntro, Playing, Respawn, Dying, GameOver, Rest };
+// Tunnel is the hyperspace jump between sectors (after the Rest of a sector's last wave).
+enum class Phase { WaveIntro, Playing, Respawn, Dying, GameOver, Rest, Tunnel };
 
 enum class Event {
     PlayerShot,
@@ -38,6 +40,7 @@ enum class Event {
     Graze,
     Combo,
     Bonus,
+    TunnelStart,
 };
 
 struct Input {
@@ -123,6 +126,8 @@ struct ClearTally {
     long shots = 0, hits = 0;
     int percent = 0;
     long wave_bonus = 0, accuracy_bonus = 0;
+    int sector = 0;          // set when this clear finished a sector
+    long sector_bonus = 0;
 };
 
 // An expanding shock ring drawn around a big explosion.
@@ -167,6 +172,20 @@ double life_crate_chance(int wave);
 // Hit rate bonus at the end of a wave (0 if fewer than 8 shots were fired).
 int accuracy_percent(long shots, long hits);
 long accuracy_bonus(long shots, long hits);
+
+// Sectors: every kWavesPerSector waves form a named sector with its own colours.
+// Clearing a sector's last wave pays a sector bonus and jumps through hyperspace.
+inline constexpr int kWavesPerSector = 5;
+inline constexpr int kThemeCount = 6;
+inline constexpr double kTunnelTime = 3.4;      // hyperspace jump, seconds
+inline constexpr double kTunnelSkipAfter = 0.35; // fire skips the jump after this
+int sector_of(int wave);                         // 1-based
+int wave_in_sector(int wave);                    // 1..kWavesPerSector
+bool sector_start(int wave);
+bool sector_end(int wave);
+std::string sector_name(int sector);             // "THE CYAN DRIFT"
+int sector_theme(int sector);                    // colour theme, 0..kThemeCount-1
+long sector_bonus(int sector);
 
 inline constexpr int kStartLives = 3;
 inline constexpr int kMaxLives = 9;
@@ -221,6 +240,10 @@ public:
     const ClearTally &tally() const { return tally_; }
     double shake() const { return shake_; }  // 0..1 trauma, decays on its own
     double warp() const;                     // 0..1 starfield streak between waves
+    int sector() const { return sector_of(wave_); }
+    double tunnel() const;                   // 0..1 progress through the hyperspace jump
+    double tunnel_lean() const { return lean_; }  // -1..1, the stick bends the tunnel
+    bool tunnel_skipped() const { return tunnel_skipped_; }
     int chain() const { return chain_; }
     int tip() const { return tip_; }         // 0 none, 1 crate, 2 gold crate
     double tip_time() const { return tip_t_; }
@@ -297,6 +320,8 @@ private:
     double tip_t_ = 0.0;
     bool seen_crate_ = false, seen_life_crate_ = false;
     long graze_total_ = 0;
+    double lean_ = 0.0;
+    bool tunnel_skipped_ = false;
 };
 
 // Simple pilot for the title-screen attract demo and the UI self-test:

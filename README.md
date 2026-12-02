@@ -32,6 +32,11 @@ Scoring extras, all built on the same verbs (turn, thrust, fire, shield):
 - **Rest beat**: a short pause after each clear shows the tally and warps to
   the next wave, whose intro previews what is coming and names any enemy you
   have not met before. You keep flying and nothing can hurt you.
+- **Sectors**: every five waves form a named sector (THE VECTOR BELT, THE
+  CYAN DRIFT, RUST NEBULA, ...) with its own colour theme. A letterboxed
+  card names each new sector; clearing a sector's last wave pays a sector
+  bonus (1000 x sector) and jumps through a 3D hyperspace tunnel (the stick
+  leans it, fire skips it).
 - **Gold crate**: from wave 3, 6% of crates (rising to 15%) are gold and gives an extra
   ship (or 1000 points at the ship cap). A fuse ring around a fresh ship
   shows how long the respawn protection lasts.

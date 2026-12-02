@@ -48,6 +48,10 @@ void Synth::trigger(Event e)
         add(v(Wave::Square, 660, 990, 0.08, 0.12));
         add(v(Wave::Square, 990, 1320, 0.1, 0.12, 0.08));
         break;
+    case Event::TunnelStart:
+        add(v(Wave::Noise, 300, 2400, 1.6, 0.12));
+        add(v(Wave::Triangle, 110, 880, 1.8, 0.14));
+        break;
     case Event::Bonus:
         add(v(Wave::Triangle, 660, 1320, 0.18, 0.16));
         add(v(Wave::Triangle, 880, 1760, 0.2, 0.14, 0.12));
