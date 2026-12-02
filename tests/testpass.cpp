@@ -538,4 +538,113 @@ TEST(ls06_pacer_stall_and_alpha)
     CHECK(q.alpha() < 1.0);
 }
 
+static cairo_surface_t *paint_game(const Game &g, int w, int h, double t, bool motion)
+{
+    cairo_surface_t *s = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
+    cairo_t *cr = cairo_create(s);
+    DrawOptions o;
+    o.time = t;
+    o.motion = motion;
+    o.glow = false;
+    draw_game(cr, w, h, g, o, true);
+    cairo_destroy(cr);
+    cairo_surface_flush(s);
+    return s;
+}
+
+static double lit_box(cairo_surface_t *s, int x0, int y0, int x1, int y1, int *top = nullptr, int *bottom = nullptr)
+{
+    const int st = cairo_image_surface_get_stride(s);
+    const unsigned char *d = cairo_image_surface_get_data(s);
+    double n = 0;
+    int lo = 1 << 30, hi = -1;
+    for (int y = y0; y < y1; ++y)
+        for (int x = x0; x < x1; ++x) {
+            if (d[y * st + x * 4] + d[y * st + x * 4 + 1] + d[y * st + x * 4 + 2] > 60) {
+                ++n;
+                lo = std::min(lo, y);
+                hi = std::max(hi, y);
+            }
+        }
+    if (top) *top = lo;
+    if (bottom) *bottom = hi;
+    return n;
+}
+
+// LS-13: with shake/flicker off nothing blinks: the respawning ship stays drawn.
+TEST(ls13_no_blink_with_motion_off)
+{
+    Game g(1440, kWorldH, 3);
+    for (int i = 0; i < 200 && g.phase() == Phase::WaveIntro; ++i) g.step(Input{});
+    g.clear_enemies();
+    g.set_invulnerable(2.0);
+    const Vec2 p = g.ship().pos;
+    const int x0 = int(p.x / 1440 * 1280) - 22, y0 = int(p.y / 900 * 800) - 22;
+    double off_min = 1e9, off_max = 0, on_min = 1e9;
+    for (int k = 0; k < 12; ++k) {
+        const double t = 2.0 + k / 60.0;
+        cairo_surface_t *a = paint_game(g, 1280, 800, t, false);
+        const double n = lit_box(a, x0, y0, x0 + 44, y0 + 44);
+        off_min = std::min(off_min, n);
+        off_max = std::max(off_max, n);
+        cairo_surface_destroy(a);
+        cairo_surface_t *b = paint_game(g, 1280, 800, t, true);
+        on_min = std::min(on_min, lit_box(b, x0, y0, x0 + 44, y0 + 44));
+        cairo_surface_destroy(b);
+    }
+    CHECK(off_min > 40);              // always drawn
+    CHECK(off_max - off_min < off_max * 0.25);
+    CHECK(on_min < off_min * 0.5);    // with motion on it still blinks
+}
+
+// LS-24: the mission strip text is at least ~14 px tall at 1280x800, and the
+// score attack clock is shown by the score.
+TEST(ls24_strip_readable_and_clock_by_score)
+{
+    Game g(1440, kWorldH, 3);
+    for (int i = 0; i < 200 && g.phase() == Phase::WaveIntro; ++i) g.step(Input{});
+    cairo_surface_t *s = paint_game(g, 1280, 800, 1.0, false);
+    int top = 0, bottom = 0;
+    lit_box(s, 250, 650, 1030, 800, &top, &bottom);
+    CHECK(bottom - top >= 56);  // the strip frame and its rows (was ~40 px)
+    cairo_surface_destroy(s);
+    Game a(1440, kWorldH, 3);
+    a.begin(GameMode::ScoreAttack);
+    for (int i = 0; i < 200 && a.phase() == Phase::WaveIntro; ++i) a.step(Input{});
+    cairo_surface_t *sa = paint_game(a, 1280, 800, 1.0, false);
+    cairo_surface_t *se = paint_game(g, 1280, 800, 1.0, false);
+    const double clock = lit_box(sa, 640 + 110, 0, 640 + 330, 80), none = lit_box(se, 640 + 110, 0, 640 + 330, 80);
+    CHECK(clock > none + 150);
+    cairo_surface_destroy(sa);
+    cairo_surface_destroy(se);
+}
+
+// LS-25: a burst of the same award at one spot is one growing popup.
+TEST(ls25_popups_merge_and_stack)
+{
+    Game g(1440, kWorldH, 3);
+    g.start_wave(4);
+    for (int i = 0; i < 200 && g.phase() == Phase::WaveIntro; ++i) g.step(Input{});
+    g.clear_enemies();
+    for (int i = 0; i < 3; ++i) {
+        g.add_enemy(g.make_enemy(Kind::Crate, 1, {600.0 + 10 * i, 400}, {0, 0}));
+        g.destroy_enemy(g.enemies().size() - 1);
+    }
+    int crates = 0;
+    long value = 0;
+    for (const auto &p : g.popups())
+        if (p.kind == PopupKind::Crate) {
+            ++crates;
+            value = p.value;
+        }
+    CHECK(crates == 1);
+    CHECK(value == 3 * kind_points(Kind::Crate, 1));
+    // Different awards at one spot stack a text height apart.
+    g.add_enemy(g.make_enemy(Kind::Crate, 2, {600, 400}, {0, 0}));
+    g.destroy_enemy(g.enemies().size() - 1);
+    const auto &ps = g.popups();
+    CHECK(ps.size() == 2);
+    if (ps.size() == 2) CHECK(std::fabs(ps[0].pos.y - ps[1].pos.y) >= 29.0);
+}
+
 TEST_MAIN()

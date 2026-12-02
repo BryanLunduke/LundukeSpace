@@ -350,13 +350,25 @@ void Game::debris(Vec2 at, Vec2 vel, int color, int count, double len)
 
 void Game::popup(Vec2 at, PopupKind kind, long value, int chain)
 {
+    // A burst of the same small award (grazes, crates) at one spot reads as one
+    // growing number instead of a pile of overlapping ones.
+    if (kind == PopupKind::Graze || kind == PopupKind::Crate) {
+        for (auto &q : popups_) {
+            if (q.kind == kind && q.life < 0.35 && std::fabs(q.pos.x - at.x) < 90 && std::fabs(q.pos.y - at.y) < 70) {
+                q.value += value;
+                q.life = std::min(q.life, 0.1);
+                return;
+            }
+        }
+    }
     if (popups_.size() > 12) popups_.erase(popups_.begin());
-    // Popups born close together fan upwards so none of them sits on top of another.
+    // Popups born close together stack upwards, one text height apart, so none
+    // of them sits on top of another.
     int crowd = 0;
     for (const auto &q : popups_) {
-        if (q.life < 0.7 && std::fabs(q.pos.x - at.x) < 150 && std::fabs(q.pos.y - at.y) < 60 * (crowd + 1)) ++crowd;
+        if (q.life < 0.8 && std::fabs(q.pos.x - at.x) < 170 && std::fabs(q.pos.y - at.y) < 30 * (crowd + 1)) ++crowd;
     }
-    at.y -= 26.0 * std::min(crowd, 3);
+    at.y -= 30.0 * std::min(crowd, 4);
     Popup p;
     p.pos = at;
     p.kind = kind;
