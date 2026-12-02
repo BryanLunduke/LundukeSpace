@@ -1055,7 +1055,10 @@ void Game::graze()
         const double touch = kShipRadius * 0.85 + e.radius * 0.85;
         const double d = torus_distance(ship_.pos, e.pos, w_, h_);
         if (d > touch && d < touch + kGrazeBand) {
-            e.graze_wait = kGrazeRearm;
+            // Drifting enemies pay again later; the mothership's parts only once, so
+            // circling a boss is not a graze farm.
+            if (e.kind == Kind::Core || e.kind == Kind::Pod) e.grazed = true;
+            else e.graze_wait = kGrazeRearm;
             graze_total_ += kGrazePoints;
             add_score(kGrazePoints);
             popup(ship_.pos + Vec2{0, -28}, PopupKind::Graze, kGrazePoints);

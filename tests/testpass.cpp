@@ -793,4 +793,18 @@ TEST(ls04_ls05_rules)
     CHECK(enemy_shot_speed(1) == 300.0 && enemy_shot_speed(30) <= 360.0);
 }
 
+// LS-19: mothership parts pay a graze once, so circling a boss is no farm.
+TEST(ls19_boss_parts_graze_once)
+{
+    Game g(1440, 900, 22);
+    g.set_phase(Phase::Playing);
+    g.clear_enemies();
+    const Vec2 c = g.ship().pos;
+    const double touch = kShipRadius * 0.85 + kPodRadius * 0.85;
+    g.add_enemy(g.make_enemy(Kind::Pod, 1, {c.x + touch + kGrazeBand * 0.5, c.y}, {0, 0}));
+    g.add_enemy(g.make_enemy(Kind::Cube, 3, {100, 100}, {0, 0}));
+    for (int i = 0; i < int(3 * kGrazeRearm / kStep); ++i) g.step(Input{});
+    CHECK(g.graze_total() == kGrazePoints);
+}
+
 TEST_MAIN()
