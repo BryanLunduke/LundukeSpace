@@ -118,10 +118,33 @@ public:
         jx_ = jx;
         jy_ = jy;
     }
+    // Boss arrival tilt (L8): the playfield plane tips back about a horizontal
+    // axis through (cx, cy); everything added while it is set is projected.
+    void set_tilt(double cx, double cy, double angle, double focal)
+    {
+        tilt_ = angle > 1e-4;
+        tcx_ = cx;
+        tcy_ = cy;
+        ts_ = std::sin(angle);
+        tc_ = std::cos(angle);
+        tf_ = focal;
+    }
+    void tilt_point(double &x, double &y) const
+    {
+        const double dx = x - tcx_, dy = y - tcy_;
+        const double z = -dy * ts_;  // the top recedes
+        const double k = tf_ / std::max(tf_ * 0.2, tf_ + z);
+        x = tcx_ + dx * k;
+        y = tcy_ + dy * tc_ * k;
+    }
     void add(double x0, double y0, double x1, double y1, int color, double alpha = 1.0)
     {
         const int a = std::clamp(int(alpha * gain_ * 12.0 + 0.5), 0, 12);
         if (a == 0) return;
+        if (tilt_) {
+            tilt_point(x0, y0);
+            tilt_point(x1, y1);
+        }
         buckets_[color * 16 + a].push_back({x0 + jx_, y0 + jy_, x1 + jx_, y1 + jy_, color});
     }
     void add_rgb(double x0, double y0, double x1, double y1, Rgb c, double alpha = 1.0)
@@ -325,6 +348,8 @@ private:
     std::vector<Custom> custom_;
     double gain_ = 1.0, jx_ = 0.0, jy_ = 0.0;
     bool light_ = false;
+    bool tilt_ = false;
+    double tcx_ = 0, tcy_ = 0, ts_ = 0, tc_ = 1, tf_ = 1;
 };
 
 // Retro motion: a subtle brightness flicker and beam jitter, per object, at 30 Hz.
@@ -539,12 +564,29 @@ void ship(Lines &L, const View &v, const Ship &s, ShipModel which, double t, boo
 
 // Shield lattice: a turning 3D cage (icosahedron) round the ship while the
 // shield is held. It flashes bright when the shield takes a hit.
-void shield_lattice(Lines &L, const View &v, Vec2 p, double t, double energy, double flash)
+// L5: a hit lights the lattice where it landed and the light runs round the
+// cage to the far side in about 0.15 s. With motion effects off the light
+// holds still on the side that was hit (no travelling flash).
+void shield_lattice(Lines &L, const View &v, Vec2 p, double t, double energy, double flash, double hit_angle, bool motion)
 {
-    const double a = std::min(1.0, 0.16 + 0.16 * energy + 0.7 * flash);
+    const double base = std::min(1.0, 0.16 + 0.16 * energy + 0.25 * flash);
     const double r = 23.0 + 2.0 * flash;
+    const double elapsed = (1.0 - flash) / 3.5;  // the game eases the flash 1 -> 0 at 3.5 per second
+    const double front = motion ? std::min(kPi, elapsed / 0.15 * kPi) : 0.0;
+    std::vector<Seg2> segs;
     wrapped(v, p.x, p.y, 30, [&](double x, double y) {
-        model(L, v, lattice_model(), t * 0.9, t * 1.3, t * 0.4, r, x, y, a, flash > 0.5 ? int(kWhite) : int(kCyan));
+        segs.clear();
+        const double cx = v.X(x), cy = v.Y(y);
+        project(lattice_model(), t * 0.9, t * 1.3, t * 0.4, r * v.scale, cx, cy, segs);
+        for (const auto &sg : segs) {
+            double b = 0.0;
+            if (flash > 0.0) {
+                const double ma = std::atan2((sg.y0 + sg.y1) * 0.5 - cy, (sg.x0 + sg.x1) * 0.5 - cx);
+                double d = std::fabs(std::remainder(ma - hit_angle, 2 * kPi));
+                b = flash * std::exp(-((d - front) * (d - front)) / (0.45 * 0.45));
+            }
+            L.add(sg.x0, sg.y0, sg.x1, sg.y1, b > 0.45 ? int(kWhite) : int(kCyan), std::min(1.0, base + 0.8 * b));
+        }
     });
 }
 
@@ -1088,6 +1130,14 @@ void banner(Lines &L, const View &v, const Game &g, double t, bool tips)
             text_center(L, v, "WARNING", cx, 372, 34, kRed, on ? a : a * 0.45);
             text_center(L, v, "MOTHERSHIP APPROACHING:  " + boss_name(g.sector()), cx, 424, 16, kOrange, a);
             text_center(L, v, "SHOOT THE PODS TO DROP ITS SHIELD", cx, 456, 12, kCyan, 0.85 * a);
+            const BossTrait tr = boss_trait(g.sector());
+            if (tr != BossTrait::Plain) {
+                static const char *kHint[] = {"", "WATCH THE ARROWS: THE RING TURNS BACK", "HURT IT HALFWAY AND IT SPLITS IN TWO",
+                                              "ITS MIRROR ACROSS THE EDGE FIRES TOO", "A MARKED POD WILL HUNT YOU",
+                                              "IT WARPS TO THE MARKED RING"};
+                text_center(L, v, std::string("SIGNATURE: ") + boss_trait_name(tr) + "  -  " + kHint[int(tr)], cx, 486, 11, kYellow,
+                            0.8 * a);
+            }
         } else {
             preview_row(L, v, g.wave(), cx, 392, t, a);
         }
@@ -1195,9 +1245,9 @@ void telegraph(Lines &L, const View &v, const Game &g, const Enemy &e, double x,
     const double c = attack_charge(e);
     if (c <= 0.0 || g.phase() != Phase::Playing) return;
     if (e.kind == Kind::Core) {
-        const bool exposed = g.pods_left() == 0;
-        const int shots = exposed ? 7 : 3;
-        const double spread = exposed ? 0.95 : 0.5;
+        // The same fan the core will fire (the count grows with the sector).
+        const int shots = core_fan_shots(g, e);
+        const double spread = core_fan_spread(g, e);
         const double aim = std::isnan(e.aim) ? 0.0 : e.aim;
         for (int i = 0; i < shots; ++i) {
             const double a = aim + spread * (double(i) / (shots - 1) - 0.5);
@@ -1253,7 +1303,8 @@ void boss_part(Lines &L, const View &v, const Game &g, const Enemy &e, double x,
     }
     const Enemy *c = g.core();
     double rz = t;
-    if (c) {
+    if (e.detached) rz = std::atan2(e.vel.y, e.vel.x) + kPi;  // a hunting pod has cut its struts
+    if (c && !e.detached) {
         const Vec2 d = torus_delta({x, y}, c->pos, g.world_w(), g.world_h());
         const double len = std::max(1e-6, length(d));
         const Vec2 u = d * (1.0 / len), side{-u.y * 7.0, u.x * 7.0};
@@ -1268,6 +1319,403 @@ void boss_part(Lines &L, const View &v, const Game &g, const Enemy &e, double x,
     const Kind inner = pod_peel(e.slot);
     model(L, v, enemy_model(inner), std::sin(t + e.slot) * 0.5, std::cos(t * 0.8 + e.slot) * 0.5, t * 0.9 + e.slot, e.radius * 0.58, x, y,
           alpha, flash);
+}
+
+// ---- Round 3 -------------------------------------------------------------
+
+// L1 sector horizons: faint set dressing under the playfield, one per theme.
+// Capped at about a quarter of full brightness, never in the hostile red, and
+// held still with motion effects off. World units, drawn with the unshaken view.
+void horizon(Lines &H, const View &v, int theme, double t, bool motion)
+{
+    const double W = v.w, Hh = v.h;
+    const double mt = motion ? t : 0.0;
+    auto seg = [&](double x0, double y0, double x1, double y1, int c, double a) { H.add(v.X(x0), v.Y(y0), v.X(x1), v.Y(y1), c, a); };
+    auto arc = [&](double cx, double cy, double rx, double ry, double a0, double a1, int n, int c, double a) {
+        for (int i = 0; i < n; ++i) {
+            const double p = a0 + (a1 - a0) * i / n, q = a0 + (a1 - a0) * (i + 1) / n;
+            seg(cx + rx * std::cos(p), cy + ry * std::sin(p), cx + rx * std::cos(q), cy + ry * std::sin(q), c, a);
+        }
+    };
+    auto floor_grid = [&](int c, double hy) {
+        const double vx = W * 0.5;
+        for (int i = -14; i <= 14; ++i) seg(vx + i * W * 0.012, hy, vx + i * W * 0.11, Hh + 60, c, 0.13);
+        // Rungs come toward the player, spaced in depth.
+        const double scroll = std::fmod(mt * 0.35, 1.0);
+        for (int k = 0; k < 12; ++k) {
+            const double z = 1.0 + k - scroll;
+            const double y = hy + (Hh + 60 - hy) * (1.1 / z);
+            if (y > Hh + 60 || y <= hy + 1) continue;
+            seg(0, y, W, y, c, 0.05 + 0.12 * (y - hy) / (Hh - hy));
+        }
+        seg(0, hy, W, hy, c, 0.22);
+    };
+    switch (theme) {
+    case 0:  // THE VECTOR BELT: a perspective floor and a far rock belt on the horizon
+        floor_grid(kBlue, Hh * 0.66);
+        for (int i = 0; i < 26; ++i) {
+            const double x = std::fmod(i * 137.0 + mt * 6.0, W + 40) - 20, y = Hh * 0.66 - 6 - (i % 3) * 5;
+            const double r = 3 + (i % 4);
+            arc(x, y, r, r * 0.8, 0, 2 * kPi, 5, kBlue, 0.18);
+        }
+        break;
+    case 1: {  // THE CYAN DRIFT: a ringed gas giant
+        const double px = W * 0.22, py = Hh * 0.3, pr = 150;
+        arc(px, py, pr, pr, 0, 2 * kPi, 40, kCyan, 0.22);
+        for (int i = 1; i < 6; ++i) {
+            const double yy = -pr + 2 * pr * i / 6.0, rr = std::sqrt(pr * pr - yy * yy);
+            arc(px, py + yy, rr, 0.18 * rr, 0, kPi, 16, kCyan, 0.1);
+        }
+        for (int i = 0; i < 5; ++i) {
+            const double k = std::cos(kPi * (i + 0.5) / 5 + mt * 0.05);
+            arc(px, py, pr * k, pr, -kPi * 0.5, kPi * 0.5, 16, kCyan, 0.09);
+        }
+        for (int ring = 0; ring < 3; ++ring) {
+            const double rx = pr * (1.55 + 0.12 * ring), ry = rx * 0.22;
+            const int n = 48;
+            for (int i = 0; i < n; ++i) {
+                const double a = 2 * kPi * i / n, b = 2 * kPi * (i + 1) / n;
+                if (std::sin(a) < -0.05 && std::fabs(std::cos(a)) * rx < pr) continue;  // behind the planet
+                seg(px + rx * std::cos(a), py + ry * std::sin(a) - 0.08 * rx * std::cos(a), px + rx * std::cos(b),
+                    py + ry * std::sin(b) - 0.08 * rx * std::cos(b), kWhite, 0.1);
+            }
+        }
+        break;
+    }
+    case 2: {  // RUST NEBULA: the floor, a low scan-cut sun and a wire dune ridge
+        const double hy = Hh * 0.64;
+        floor_grid(kOrange, hy);
+        const double sx = W * 0.7, sr = 120;
+        for (int i = 0; i < 9; ++i) {
+            const double y = hy - 6 - i * sr / 9.0;
+            const double hw = std::sqrt(std::max(0.0, sr * sr - (hy - 6 - y) * (hy - 6 - y)));
+            seg(sx - hw, y, sx + hw, y, kYellow, 0.16 - 0.01 * i);
+        }
+        arc(sx, hy - 6, sr, sr, kPi, 2 * kPi, 24, kOrange, 0.22);
+        double px = 0, py = hy;
+        for (int i = 1; i <= 48; ++i) {
+            const double x = W * i / 48.0, y = hy - (18 + 14 * std::sin(i * 0.49) + 9 * std::sin(i * 1.5 + 1));
+            seg(px, py, x, y, kOrange, 0.2);
+            px = x;
+            py = y;
+        }
+        break;
+    }
+    case 3: {  // VIOLET DEEP: inside the rim of a vast, slowly turning geodesic sphere
+        const double px = W * 0.5, py = Hh * 1.25, pr = Hh * 0.95;
+        for (int i = 0; i < 14; ++i) {
+            const double k = std::cos(kPi * i / 14 + mt * 0.03);
+            arc(px, py, pr * k, pr, -kPi, 0, 24, kBlue, 0.08);
+        }
+        for (int i = 1; i < 6; ++i) arc(px, py, pr * (1 - i * 0.07), pr * (1 - i * 0.07), kPi, 2 * kPi, 32, kBlue, 0.07);
+        arc(px, py, pr, pr, kPi, 2 * kPi, 48, kBlue, 0.25);
+        break;
+    }
+    case 4: {  // THE SCOPE: an oscilloscope graticule with a slow trace
+        const int nx = 10, ny = 8;
+        const double gx = W / nx, gy = Hh / ny;
+        for (int i = 1; i < nx; ++i) {
+            for (int j = 0; j < ny * 5; ++j) {
+                const double y = j * gy / 5.0;
+                seg(i * gx - 2, y, i * gx + 2, y, kGreen, i == nx / 2 ? 0.2 : 0.1);
+            }
+        }
+        for (int j = 1; j < ny; ++j) {
+            for (int i = 0; i < nx * 5; ++i) {
+                const double x = i * gx / 5.0;
+                seg(x, j * gy - 2, x, j * gy + 2, kGreen, j == ny / 2 ? 0.2 : 0.1);
+            }
+        }
+        double px = 0, py = 0;
+        for (int i = 0; i <= 80; ++i) {
+            const double a = 2 * kPi * i / 80;
+            const double x = W * 0.5 + W * 0.34 * std::sin(3 * a + mt * 0.2), y = Hh * 0.5 + Hh * 0.34 * std::sin(2 * a);
+            if (i > 0) seg(px, py, x, y, kGreen, 0.12);
+            px = x;
+            py = y;
+        }
+        break;
+    }
+    default: {  // SOLAR GATE: a vast ring gate turning against a rayed sun
+        const double gx = W * 0.72, gy = Hh * 0.36;
+        for (int i = 0; i < 24; ++i) {
+            const double a = 2 * kPi * i / 24 + mt * 0.02;
+            seg(gx + std::cos(a) * 80, gy + std::sin(a) * 80, gx + std::cos(a) * 140, gy + std::sin(a) * 140, kYellow, 0.08);
+        }
+        for (int ring = 0; ring < 3; ++ring) {
+            const double r = 190 + ring * 28, rot = (ring % 2 ? -1 : 1) * mt * 0.04;
+            const int n = 12;
+            for (int i = 0; i < n; ++i) {
+                const double a = rot + 2 * kPi * i / n, b = rot + 2 * kPi * (i + 1) / n;
+                seg(gx + std::cos(a) * r, gy + std::sin(a) * r, gx + std::cos(b) * r, gy + std::sin(b) * r, ring == 1 ? kOrange : kYellow,
+                    0.18 - 0.04 * ring);
+                if (ring == 0) seg(gx + std::cos(a) * r, gy + std::sin(a) * r, gx + std::cos(a) * (r + 56), gy + std::sin(a) * (r + 56), kYellow, 0.1);
+            }
+        }
+        break;
+    }
+    }
+}
+
+// L2 phosphor scorch: a faint dashed ring and a few spokes where something died.
+void scorches(Lines &H, const View &v, const Game &g)
+{
+    for (const auto &sc : g.scorches()) {
+        const double a = 0.22 * std::max(0.0, 1.0 - sc.age / kScorchLife);
+        if (a < 0.04) continue;
+        wrapped(v, sc.pos.x, sc.pos.y, sc.radius * 1.3, [&](double x, double y) {
+            for (int i = 0; i < 16; i += 2) {
+                const double a0 = i * kPi / 8, a1 = a0 + kPi / 8;
+                H.add(v.X(x + std::cos(a0) * sc.radius), v.Y(y + std::sin(a0) * sc.radius), v.X(x + std::cos(a1) * sc.radius),
+                      v.Y(y + std::sin(a1) * sc.radius), sc.color, a);
+            }
+            for (int i = 0; i < 6; ++i) {
+                const double q = i * kPi / 3 + 0.3;
+                H.add(v.X(x + std::cos(q) * sc.radius * 0.7), v.Y(y + std::sin(q) * sc.radius * 0.7), v.X(x + std::cos(q) * sc.radius * 1.25),
+                      v.Y(y + std::sin(q) * sc.radius * 1.25), sc.color, a * 0.8);
+            }
+        });
+    }
+}
+
+// L2 mothership unzip: the dead core's own edges fly apart one by one,
+// spinning, with a shock ring. The white flash at the start is a flash
+// effect, so it is left out with motion effects off.
+void unzips(Lines &L, const View &v, const Game &g, bool motion)
+{
+    std::vector<Seg2> segs;
+    for (const auto &u : g.unzips()) {
+        const double fade = std::max(0.0, 1.0 - u.life / u.max_life);
+        const double R = u.radius;
+        wrapped(v, u.pos.x, u.pos.y, R * 8, [&](double x, double y) {
+            segs.clear();
+            const double cx = v.X(x), cy = v.Y(y);
+            project(enemy_model(Kind::Core), u.rx, u.ry, u.rz, R * v.scale, cx, cy, segs);
+            for (size_t e = 0; e < segs.size(); ++e) {
+                const Seg2 &sg = segs[e];
+                const double te = std::max(0.0, u.life - double(e) * 0.012);
+                const double mx = (sg.x0 + sg.x1) * 0.5 - cx, my = (sg.y0 + sg.y1) * 0.5 - cy;
+                const double ml = std::max(1e-6, std::hypot(mx, my));
+                const double out = R * v.scale * (te * 4.2 + te * te * 2.5);
+                const double spin = te * (2.0 + std::fmod(double(e) * 1.37, 3.0)) * ((e % 2) ? 1.0 : -1.0);
+                const double shrink = 1.0 - 0.5 * std::min(1.0, te);
+                const double hx = (sg.x1 - sg.x0) * 0.5, hy = (sg.y1 - sg.y0) * 0.5;
+                const double rx = (hx * std::cos(spin) - hy * std::sin(spin)) * shrink, ry = (hx * std::sin(spin) + hy * std::cos(spin)) * shrink;
+                const double ox = cx + mx + mx / ml * out, oy = cy + my + my / ml * out;
+                L.add(ox - rx, oy - ry, ox + rx, oy + ry, sg.color, 0.95 * fade);
+            }
+            const double rr = R * (0.6 + u.life * 3.0);
+            const int n = 24;
+            for (int i = 0; i < n; ++i) {
+                const double a0 = 2 * kPi * i / n, a1 = a0 + 2 * kPi / n * 0.6;
+                L.add(v.X(x + std::cos(a0) * rr), v.Y(y + std::sin(a0) * rr), v.X(x + std::cos(a1) * rr), v.Y(y + std::sin(a1) * rr), kOrange,
+                      0.5 * fade);
+            }
+            if (motion && u.life < 0.2) {
+                const double k = 1.0 - u.life / 0.2, rf = R * 0.35 * k;
+                for (int i = 0; i < 8; ++i) {
+                    const double a = i * kPi / 4;
+                    L.add(cx, cy, cx + std::cos(a) * rf * v.scale, cy + std::sin(a) * rf * v.scale, kWhite, k);
+                }
+            }
+        });
+    }
+}
+
+// L3 threat HUD: a chevron on a faint ring round the ship for every hostile
+// shot that will pass close within 0.9 s (amber, red under 0.35 s), and
+// brackets plus a lead diamond on the enemy the nose already points at.
+void threat_hud(Lines &L, const View &v, const Game &g)
+{
+    const Ship &me = g.ship();
+    if (!me.alive || g.phase() != Phase::Playing) return;
+    const auto th = incoming_threats(g);
+    const double ring = 46.0;
+    wrapped(v, me.pos.x, me.pos.y, ring + 20, [&](double x, double y) {
+        if (!th.empty()) dashed_ring(L, v, x, y, ring, 24, 0.0, 0.5, kCyan, 0.12);
+        for (const auto &t : th) {
+            const double heat = 1.0 - t.t / 0.9;
+            const int c = t.t < 0.35 ? int(kRed) : int(kYellow);
+            const double half = 0.2 + 0.22 * heat, a = 0.5 + 0.5 * heat;
+            const int n = 4;
+            for (int i = 0; i < n; ++i) {
+                const double a0 = t.bearing - half + 2 * half * i / n, a1 = t.bearing - half + 2 * half * (i + 1) / n;
+                L.add(v.X(x + std::cos(a0) * ring), v.Y(y + std::sin(a0) * ring), v.X(x + std::cos(a1) * ring), v.Y(y + std::sin(a1) * ring), c, a);
+            }
+            const double tx = x + std::cos(t.bearing) * (ring + 10), ty = y + std::sin(t.bearing) * (ring + 10);
+            for (int s = -1; s <= 1; s += 2) {
+                const double b = t.bearing + s * 2.5;
+                L.add(v.X(tx + std::cos(b) * 12), v.Y(ty + std::sin(b) * 12), v.X(tx), v.Y(ty), c, std::min(1.0, a + 0.2));
+                if (t.t < 0.35) {  // under 0.35 s: a second, inner chevron
+                    const double ix = tx - std::cos(t.bearing) * 6, iy = ty - std::sin(t.bearing) * 6;
+                    L.add(v.X(ix + std::cos(b) * 9), v.Y(iy + std::sin(b) * 9), v.X(ix), v.Y(iy), c, 0.8);
+                }
+            }
+        }
+    });
+    if (const Enemy *e = lock_target(g)) {
+        const Vec2 d = torus_delta(me.pos, e->pos, g.world_w(), g.world_h());
+        const double ex = me.pos.x + d.x, ey = me.pos.y + d.y;
+        const double r = e->radius + 10, k = r * 0.45;
+        for (int q = 0; q < 4; ++q) {
+            const double qx = (q & 1) ? 1 : -1, qy = (q & 2) ? 1 : -1;
+            L.add(v.X(ex + qx * r), v.Y(ey + qy * r), v.X(ex + qx * (r - k)), v.Y(ey + qy * r), kGreen, 0.75);
+            L.add(v.X(ex + qx * r), v.Y(ey + qy * r), v.X(ex + qx * r), v.Y(ey + qy * (r - k)), kGreen, 0.75);
+        }
+        const Vec2 lp = lead_point(g, *e);
+        const double lx = lp.x, ly = lp.y, dd = 6;
+        if (std::hypot(lx - ex, ly - ey) > 8) {
+            L.add(v.X(lx), v.Y(ly - dd), v.X(lx + dd), v.Y(ly), kGreen, 0.6);
+            L.add(v.X(lx + dd), v.Y(ly), v.X(lx), v.Y(ly + dd), kGreen, 0.6);
+            L.add(v.X(lx), v.Y(ly + dd), v.X(lx - dd), v.Y(ly), kGreen, 0.6);
+            L.add(v.X(lx - dd), v.Y(ly), v.X(lx), v.Y(ly - dd), kGreen, 0.6);
+        }
+    }
+}
+
+// A2: the mothership's signature moves, always shown before they happen.
+void trait_telegraphs(Lines &L, const View &v, const Game &g, double t)
+{
+    const Enemy *c = g.core();
+    if (!c || g.phase() == Phase::WaveIntro) return;
+    const double k = g.trait_charge();
+    const BossTrait tr = g.trait();
+    if (tr == BossTrait::Reverse && k > 0.0) {
+        // Arrows round the ring point the way it is about to turn.
+        const double dir = -(g.ring_spin() >= 0 ? 1.0 : -1.0);
+        wrapped(v, c->pos.x, c->pos.y, kPodOrbit + 40, [&](double x, double y) {
+            for (int i = 0; i < 8; ++i) {
+                const double a = c->rz + 2 * kPi * (i + 0.5) / 8;
+                const double r = kPodOrbit + 26;
+                const Vec2 p{x + std::cos(a) * r, y + std::sin(a) * r};
+                const Vec2 tang{-std::sin(a) * dir, std::cos(a) * dir};
+                const Vec2 rad{std::cos(a), std::sin(a)};
+                const Vec2 tip = p + tang * 12.0;
+                const Vec2 b0 = p - tang * 2.0 + rad * 8.0, b1 = p - tang * 2.0 - rad * 8.0;
+                L.add(v.X(b0.x), v.Y(b0.y), v.X(tip.x), v.Y(tip.y), kYellow, 0.3 + 0.7 * k);
+                L.add(v.X(b1.x), v.Y(b1.y), v.X(tip.x), v.Y(tip.y), kYellow, 0.3 + 0.7 * k);
+            }
+        });
+    } else if (tr == BossTrait::Split && k > 0.0) {
+        // A crack opens across the core, and the two halves' outlines pull apart.
+        const Vec2 d = torus_delta(c->pos, g.ship().pos, g.world_w(), g.world_h());
+        const double len = std::max(1e-6, length(d));
+        const Vec2 u{d.x / len, d.y / len}, perp{-u.y, u.x};
+        wrapped(v, c->pos.x, c->pos.y, c->radius * 2, [&](double x, double y) {
+            const int n = 7;
+            for (int i = 0; i < n; ++i) {
+                const double s0 = -1.0 + 2.0 * i / n, s1 = -1.0 + 2.0 * (i + 1) / n;
+                const double w0 = (i % 2 ? 1 : -1) * (4.0 + 8.0 * k), w1 = ((i + 1) % 2 ? 1 : -1) * (4.0 + 8.0 * k);
+                const Vec2 p0 = Vec2{x, y} + u * (s0 * c->radius * 1.2) + perp * w0, p1 = Vec2{x, y} + u * (s1 * c->radius * 1.2) + perp * w1;
+                L.add(v.X(p0.x), v.Y(p0.y), v.X(p1.x), v.Y(p1.y), kWhite, 0.5 + 0.5 * k);
+            }
+            for (int s = -1; s <= 1; s += 2) {
+                const Vec2 hc = Vec2{x, y} + perp * (s * c->radius * 0.5 * k);
+                dashed_ring(L, v, hc.x, hc.y, kCoreRadius * 0.72, 12, t * 2.0 * s, 0.5, kYellow, 0.5 * k);
+            }
+        });
+    } else if (tr == BossTrait::Seekers && k > 0.0 && g.trait_slot() >= 0) {
+        for (const auto &p : g.enemies()) {
+            if (!p.alive || p.kind != Kind::Pod || p.slot != g.trait_slot()) continue;
+            wrapped(v, p.pos.x, p.pos.y, p.radius * 3, [&](double x, double y) {
+                dashed_ring(L, v, x, y, p.radius * (2.6 - 1.4 * k), 8, t * 5.0, 0.5, kRed, 0.4 + 0.6 * k);
+            });
+            // A dashed line toward the ship: this pod is coming for you.
+            const Vec2 d = torus_delta(p.pos, g.ship().pos, g.world_w(), g.world_h());
+            const double len = length(d);
+            if (len > 1) {
+                const Vec2 u = d * (1.0 / len);
+                const double reach = std::min(len - 30, 60 + 160 * k);
+                for (double s = p.radius + 8; s < reach; s += 16) {
+                    const Vec2 a0 = p.pos + u * s, a1 = p.pos + u * (s + 8);
+                    L.add(v.X(a0.x), v.Y(a0.y), v.X(a1.x), v.Y(a1.y), kRed, 0.25 + 0.55 * k);
+                }
+            }
+        }
+    } else if (tr == BossTrait::Jump && k > 0.0) {
+        const Vec2 to = g.trait_target();
+        wrapped(v, to.x, to.y, kPodOrbit + 60, [&](double x, double y) {
+            dashed_ring(L, v, x, y, kCoreRadius + (kPodOrbit + 40 - kCoreRadius) * (1.0 - k), 16, -t * 3.0, 0.5, kCyan, 0.4 + 0.6 * k);
+            dashed_ring(L, v, x, y, kPodOrbit + kPodRadius, 24, t * 1.5, 0.35, kCyan, 0.25 + 0.35 * k);
+            model(L, v, enemy_model(Kind::Core), 0, 0, c->rz, c->radius, x, y, 0.15 + 0.4 * k, int(kCyan));
+        });
+        wrapped(v, c->pos.x, c->pos.y, kPodOrbit + 60, [&](double x, double y) {
+            dashed_ring(L, v, x, y, kPodOrbit + kPodRadius + 20 * k, 24, -t * 1.5, 0.35, kCyan, 0.2 + 0.4 * k);
+        });
+    }
+    // Hunting pods carry a turning red ring the whole time they are off the rim.
+    for (const auto &p : g.enemies()) {
+        if (!p.alive || p.kind != Kind::Pod || !p.detached) continue;
+        wrapped(v, p.pos.x, p.pos.y, p.radius * 2, [&](double x, double y) {
+            dashed_ring(L, v, x, y, p.radius * 1.55, 10, t * 2.5, 0.5, kRed, 0.55);
+        });
+    }
+}
+
+// A2 WARDEN NOX: the mirror image across the wrap. It cannot be hit or rammed;
+// it only fires (signalled with the same fan sight lines as the core).
+void twin_image(Lines &L, const View &v, const Game &g, double t)
+{
+    if (!g.twin_active()) return;
+    const Enemy *c = g.core();
+    const Vec2 tp = g.twin_pos();
+    const Vec2 off = torus_delta(c->pos, tp, g.world_w(), g.world_h());
+    wrapped(v, tp.x, tp.y, kPodOrbit + 60, [&](double x, double y) {
+        model(L, v, enemy_model(Kind::Core), std::sin(c->rx) * 0.35, std::sin(c->ry) * 0.35, -c->rz, c->radius, x, y, 0.4, int(kBlue));
+        dashed_ring(L, v, x, y, c->radius * 1.35, 24, -t * 0.9, 0.3, kBlue, 0.45);
+        for (const auto &p : g.enemies()) {
+            if (!p.alive || p.kind != Kind::Pod || p.detached) continue;
+            const Vec2 d = torus_delta(c->pos, p.pos, g.world_w(), g.world_h());
+            model(L, v, enemy_model(Kind::Pod), 0, 0, std::atan2(-d.y, -d.x), p.radius, x + d.x, y + d.y, 0.28, int(kBlue));
+        }
+        const double ch = attack_charge(*c);
+        if (ch > 0.0 && g.twin_fires_next() && g.phase() == Phase::Playing) {
+            const double aim = g.twin_aim();
+            for (int i = 0; i < 3; ++i) {
+                const double a = aim + 0.5 * (i / 2.0 - 0.5);
+                const double r0 = c->radius + 8, r1 = r0 + 40 + 170 * ch;
+                L.add(v.X(x + std::cos(a) * r0), v.Y(y + std::sin(a) * r0), v.X(x + std::cos(a) * r1), v.Y(y + std::sin(a) * r1), kRed,
+                      0.25 + 0.6 * ch);
+            }
+        }
+    });
+    (void)off;
+}
+
+// L8: during a mothership's intro the playfield tips back and the ship's
+// shape comes in from the distance to where it will appear. The tilt is a
+// camera move, so it stays flat with motion effects off (the arrival still shows).
+double boss_tilt(const Game &g, bool motion)
+{
+    if (!motion || !g.boss_incoming()) return 0.0;
+    const double pt = g.phase_time();
+    auto ease = [](double x) {
+        x = std::clamp(x, 0.0, 1.0);
+        return x * x * (3.0 - 2.0 * x);
+    };
+    return ease((pt - 0.3) / 0.45) * (1.0 - ease((pt - (kIntroTime - 0.45)) / 0.45));
+}
+
+void boss_arrival(Lines &L, const View &v, const Game &g, double t)
+{
+    if (!g.boss_incoming()) return;
+    const double pt = g.phase_time();
+    const double k = std::clamp((pt - 0.3) / (kIntroTime - 0.3), 0.0, 1.0);
+    if (k <= 0.0) return;
+    const Vec2 at = g.boss_arrival();
+    const double ease = 1.0 - (1.0 - k) * (1.0 - k);
+    const double y = at.y - (1.0 - ease) * 520.0;
+    const double s = 0.45 + 0.55 * ease;
+    const int pods = boss_pods(g.sector());
+    const double rz = t * 0.35;
+    const double a = 0.2 + 0.6 * k;
+    model(L, v, enemy_model(Kind::Core), 0, 0, rz, kCoreRadius * s, at.x, y, a);
+    for (int i = 0; i < pods; ++i) {
+        const double pa = rz + 2 * kPi * i / pods;
+        model(L, v, enemy_model(Kind::Pod), 0, 0, pa, kPodRadius * s, at.x + std::cos(pa) * kPodOrbit * s, y + std::sin(pa) * kPodOrbit * s, a);
+    }
+    // Where it will be: a closing dashed ring on the arrival point.
+    dashed_ring(L, v, at.x, at.y, kPodOrbit + 40 + 120 * (1.0 - k), 24, t * 1.2, 0.4, kOrange, 0.25 + 0.5 * k);
 }
 
 }  // namespace
@@ -1319,6 +1767,19 @@ void draw_game(cairo_t *cr, int wpx, int hpx, const Game &g, const DrawOptions &
     } else {
         stars(cr, vw, opt.time, g.warp());
     }
+    const double tilt = boss_tilt(g, opt.motion);
+    if (g.phase() != Phase::Tunnel) {
+        // Under the playfield: the sector horizon (fixed to the screen) and
+        // the scorch marks (fixed to the world, so they tilt with it).
+        Lines H;
+        H.set_light_glow(true);
+        horizon(H, v, sector_theme(g.sector()), opt.time, opt.motion);
+        H.set_tilt(wpx * 0.5, hpx * 0.55, 0.5 * tilt, hpx * 1.6);
+        scorches(H, vw, g);
+        H.flush(cr, v.unit, opt.glow);
+    }
+    L.set_tilt(wpx * 0.5, hpx * 0.55, 0.5 * tilt, hpx * 1.6);
+    boss_arrival(L, vw, g, opt.time);
     uint32_t id = 0;
     for (const auto &e : g.enemies()) {
         fx.obj(L, id++);
@@ -1357,6 +1818,8 @@ void draw_game(cairo_t *cr, int wpx, int hpx, const Game &g, const DrawOptions &
         });
     }
     fx.steady(L);
+    twin_image(L, vw, g, opt.time);
+    trait_telegraphs(L, vw, g, opt.time);
     for (const auto &f : g.split_flashes()) split_flash(L, vw, f);
     for (const auto &gt : g.gates()) gate(L, vw, gt, opt.time);
     for (const auto &b : g.bullets()) {
@@ -1410,12 +1873,13 @@ void draw_game(cairo_t *cr, int wpx, int hpx, const Game &g, const DrawOptions &
             }
         });
     }
+    unzips(L, vw, g, opt.motion);
     const bool blink = g.invulnerable() > 0;
     fx.obj(L, 9001);
     ship(L, vw, g.ship(), ShipModel::Kestrel, opt.time, blink, opt.motion);
     fx.steady(L);
     if (g.shield_on()) {
-        shield_lattice(L, vw, g.ship().pos, opt.time, g.shield(), g.shield_flash());
+        shield_lattice(L, vw, g.ship().pos, opt.time, g.shield(), g.shield_flash(), g.shield_hit_angle(), opt.motion);
         if (g.shield() < 0.28) {
             // Calm mode keeps the warning but holds the crackle still.
             shield_crackle(L, vw, g.ship().pos, opt.time, g.shield(), opt.motion ? 1 + opt.frame / 3 : 0);
@@ -1424,9 +1888,11 @@ void draw_game(cairo_t *cr, int wpx, int hpx, const Game &g, const DrawOptions &
         }
     }
     safe_ring(L, vw, g.ship(), g.invulnerable(), opt.time);
+    if (opt.threat && show_hud) threat_hud(L, vw, g);
     if (g.phase() == Phase::Respawn) respawn_marker(L, vw, g, opt.time);
     popups(L, vw, g);
     L.flush(cr, v.unit, opt.glow);
+    L.set_tilt(0, 0, 0, 1);
     letterbox(cr, v, std::max(letterbox_amount(g), g.slow_motion() && opt.motion ? 0.5 : 0.0));
     if (g.phase() == Phase::Tunnel && opt.motion && g.tunnel() > 0.9 && !g.tunnel_skipped()) {
         // Arrival flash at the end of the jump (a fade, not a strobe).
@@ -1631,7 +2097,7 @@ void hero(Lines &L, const View &v, int wpx, int hpx, Vec2 at, double angle, doub
     s.thrusting = true;
     L.set_fx(a, 0, 0);
     ship(L, zv, s, ShipModel::Kestrel, t, false, motion);
-    if (lattice) shield_lattice(L, zv, at, t, 1.0, 0.0);
+    if (lattice) shield_lattice(L, zv, at, t, 1.0, 0.0, 0.0, true);
     L.set_fx(1.0, 0, 0);
 }
 
@@ -1957,7 +2423,7 @@ void options_screen(cairo_t *cr, int wpx, int hpx, const App &app, const DrawOpt
     Lines L;
     text_center(L, v, "OPTIONS", v.w * 0.5, 70, 44, kYellow);
     const auto &items = app.option_items();
-    double y = 200;
+    double y = items.size() > 8 ? 180 : 200;
     for (size_t i = 0; i < items.size(); ++i) {
         const TitleItem it = items[i];
         const bool sel = int(i) == app.option_index();
@@ -1974,7 +2440,7 @@ void options_screen(cairo_t *cr, int wpx, int hpx, const App &app, const DrawOpt
             }
             y += 20;
         }
-        y += 58;
+        y += items.size() > 8 ? 48 : 58;  // ten rows still clear the hint line
     }
     const char *hint = "";
     switch (items[size_t(app.option_index())]) {
@@ -1984,6 +2450,8 @@ void options_screen(cairo_t *cr, int wpx, int hpx, const App &app, const DrawOpt
     case TitleItem::Sound: hint = "ALL SOUND ON OR OFF"; break;
     case TitleItem::Music: hint = "CHIP MUSIC THAT FOLLOWS THE FIGHT (NEEDS SOUND ON)"; break;
     case TitleItem::Sfx: hint = "EFFECTS, ENGINE AND SHIELD (NEEDS SOUND ON)"; break;
+    case TitleItem::Threat: hint = "CHEVRONS FOR SHOTS ABOUT TO HIT, BRACKETS ON WHAT YOU AIM AT"; break;
+    case TitleItem::Steering: hint = "ROTATE: TURN LEFT / RIGHT    POINT: THE SHIP FACES THE STICK"; break;
     case TitleItem::Fullscreen: hint = "FULLSCREEN OR A WINDOW (F11 ON A KEYBOARD)"; break;
     default: hint = app.options_from_pause() ? "BACK TO THE PAUSED GAME" : "BACK TO THE TITLE"; break;
     }
@@ -2000,7 +2468,7 @@ void controls_screen(cairo_t *cr, int wpx, int hpx, const App &app, const DrawOp
     Lines L;
     text_center(L, v, "CONTROLS", v.w * 0.5, 70, 44, kYellow);
     // The gamepad column names the buttons of the pad in use (the last one pressed).
-    const auto rows = control_rows(app.pad_kind());
+    const auto rows = control_rows(app.pad_kind(), app.steer_point());
     const double cx = v.w * 0.5;
     text(L, v, "KEYBOARD", cx - 290, 170, 15, kCyan);
     text(L, v, std::string(pad_kind_name(app.pad_kind())) + (app.pad_kind() == PadKind::SteamDeck || app.pad_kind() == PadKind::Generic ? "" : " PAD"), cx, 170, 15, kCyan);
@@ -2011,6 +2479,8 @@ void controls_screen(cairo_t *cr, int wpx, int hpx, const App &app, const DrawOp
         text(L, v, r.pad, cx, y, 16, kWhite);
         y += 56;
     }
+    text_center(L, v, app.steer_point() ? "STEERING: POINT  -  THE SHIP TURNS TO FACE THE STICK" : "STEERING: ROTATE  -  CHANGE IT IN OPTIONS",
+                cx, kWorldH - 132, 13, kYellow, 0.75);
     text_center(L, v, "PRESS FIRE", cx, kWorldH - 90, 18, kCyan, blink_a(opt.time, 1.0, 0.6, 0.3));
     L.flush(cr, v.unit, opt.glow);
 }
@@ -2145,6 +2615,7 @@ void draw_app(cairo_t *cr, int wpx, int hpx, const App &app, const DrawOptions &
     DrawOptions opt = opt_in;
     opt.motion = app.motion_fx();
     opt.beam = app.beam();
+    opt.threat = app.threat_hud();
     g_beam = opt.beam;
     g_motion = opt.motion;
     use_theme(0);
