@@ -30,8 +30,10 @@ install_data(
   'data/lunduke-space.svg',
   install_dir: get_option('datadir') / 'icons' / 'hicolor' / 'scalable' / 'apps',
 )
+# The Debian package installs debian/copyright (DEP-5, pointing at
+# /usr/share/common-licenses/GPL-3) instead of the full GPL text.
 install_data(
-  ['COPYING', 'README.md'],
+  'README.md',
   install_dir: get_option('datadir') / 'doc' / 'lunduke-space',
 )
 appstreamcli = find_program('appstreamcli', required: false)
