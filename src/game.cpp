@@ -642,7 +642,12 @@ void Game::destroy_enemy(size_t index)
         add_shake(1.0);
         punch(dead.pos, 0.24);
         slow_t_ = kSlowTime;
-        bullets_.erase(std::remove_if(bullets_.begin(), bullets_.end(), [](const Bullet &b) { return b.hostile; }), bullets_.end());
+        // Every hostile shot goes with the mothership. Only mark them: this can run
+        // from inside update_bullets()'s loop, so the vector must not change size here
+        // (the sweep at the end of the step removes them).
+        for (auto &b : bullets_) {
+            if (b.hostile) b.life = 0.0;
+        }
     } else if (dead.kind == Kind::Pod) {
         emit(Event::PodDown, dead.pos, dead.vel);
         rings_.push_back({dead.pos, 0.0, 0.5, dead.radius * 2.6, kOrange});
@@ -998,6 +1003,11 @@ void Game::update_bullets()
             }
         }
     }
+    sweep_bullets();
+}
+
+void Game::sweep_bullets()
+{
     bullets_.erase(std::remove_if(bullets_.begin(), bullets_.end(), [](const Bullet &b) { return b.life <= 0; }), bullets_.end());
 }
 
@@ -1129,6 +1139,7 @@ void Game::step(const Input &in)
     update_bullets();
     collide();
     graze();
+    sweep_bullets();  // shots spent by collide() (a rammed core clears every hostile shot)
 
     shake_ = std::max(0.0, shake_ - kShakeDecay * dt_);
     if (tip_ != 0) {

@@ -375,6 +375,7 @@ private:
     void update_ships(const Input &in);
     void update_enemies();
     void update_bullets();
+    void sweep_bullets();  // drop spent shots (never call inside a loop over bullets_)
     void collide();
     void burst(Vec2 at, Vec2 vel, int color, int count, double size, double speed = 1.0);
     bool center_clear() const;
