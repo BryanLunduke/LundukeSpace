@@ -6,4 +6,5 @@ Icon=lunduke-space
 Terminal=false
 Type=Application
 Categories=Game;ArcadeGame;
+Keywords=arcade;shooter;vector;
 StartupNotify=true

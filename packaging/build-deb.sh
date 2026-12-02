@@ -1,29 +1,98 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Build lunduke-space_0.1.0_amd64.deb into packaging/debs/ (repo-local),
+# Build lunduke-space_0.1.0-1_amd64.deb into packaging/debs/ (repo-local),
 # the same way Lunduke City 2 builds its LCOS package.
 # Does NOT seed an LCOS live image (that is done by hand).
+#
+# Upstream stays 0.1.0 (meson.build, AppStream <release>, --version).
+# The Debian package version is 0.1.0-1 (debian/changelog), non-native.
 set -eu
 
 ROOT="$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)"
-VERSION="0.1.0"
+cd "$ROOT"
+
+# Same check as the other LCOS apps: meson upstream version and the
+# debian/changelog package version have to name this release.
+UPSTREAM=0.1.0
+meson_ver=$(sed -n "s/^  version: '\\(.*\\)',/\\1/p" meson.build | head -n 1)
+if [ "$meson_ver" != "$UPSTREAM" ]; then
+  echo "packaging/build-deb.sh: meson.build version is '$meson_ver', want $UPSTREAM" >&2
+  exit 1
+fi
+
+deb_ver=$(dpkg-parsechangelog -S Version)
+if [ "$deb_ver" != "${UPSTREAM}-1" ]; then
+  echo "packaging/build-deb.sh: debian/changelog version is '$deb_ver', want ${UPSTREAM}-1" >&2
+  exit 1
+fi
+
+if ! grep -q "<release version=\"${UPSTREAM}\"" data/com.lunduke.LundukeSpace.metainfo.xml; then
+  echo "packaging/build-deb.sh: metainfo has no <release version=\"${UPSTREAM}\">" >&2
+  exit 1
+fi
+
+VERSION="$deb_ver"
 PKGNAME="lunduke-space_${VERSION}_amd64"
 BUILD="$ROOT/build-deb"
 DEST="$ROOT/packaging/src/lunduke-space"
 DEB_DIR="$ROOT/packaging/debs"
 
-cd "$ROOT"
+# bindnow (-Wl,-z,now in LDFLAGS) and fortify (-D_FORTIFY_SOURCE in CPPFLAGS).
+# Meson reads CFLAGS, CXXFLAGS, CPPFLAGS and LDFLAGS. optimize=-lto drops the
+# vendor LTO default; it is not part of those two flags.
+export DEB_BUILD_MAINT_OPTIONS="hardening=+all"
+export DEB_BUILD_OPTIONS="${DEB_BUILD_OPTIONS:+$DEB_BUILD_OPTIONS }optimize=-lto"
+export CFLAGS="$(dpkg-buildflags --get CFLAGS) -fno-ident"
+export CXXFLAGS="$(dpkg-buildflags --get CXXFLAGS) -fno-ident"
+export CPPFLAGS="$(dpkg-buildflags --get CPPFLAGS)"
+export LDFLAGS="$(dpkg-buildflags --get LDFLAGS)"
+
+# Some images point c++ at clang, which is not linked to libstdc++.
+# This package is built with g++ (debian/control Build-Depends: g++).
+if [ -z "${CXX:-}" ]; then
+  if command -v c++ >/dev/null 2>&1 && c++ --version 2>&1 | head -n 1 | grep -qi clang; then
+    if command -v g++ >/dev/null 2>&1; then
+      export CXX=g++
+    fi
+  fi
+fi
+
+# Headless suite. smoke and ui_test also set these in tests/meson.build.
+export SDL_VIDEODRIVER=dummy
+export SDL_AUDIODRIVER=dummy
+export SDL_RENDER_DRIVER=software
 
 rm -rf "$BUILD"
 meson setup "$BUILD" --prefix=/usr --buildtype=release -Dstrip=true
 meson compile -C "$BUILD"
-meson test -C "$BUILD"
+meson test -C "$BUILD" --print-errorlogs
 
 rm -rf "$DEST"
 meson install -C "$BUILD" --destdir "$DEST"
 
-mkdir -p "$DEST/usr/share/doc/lunduke-space"
-cp -a "$ROOT/COPYING" "$DEST/usr/share/doc/lunduke-space/copyright"
+if [ -f "$DEST/usr/bin/lunduke-space" ]; then
+  strip --remove-section=.comment "$DEST/usr/bin/lunduke-space"
+fi
+
+# Machine-readable copyright and the Debian changelog. Do not ship the
+# full GPL text (COPYING) under /usr/share/doc.
+mkdir -p "$DEST/usr/share/doc/lunduke-space" "$DEST/usr/share/man/man6"
+rm -f "$DEST/usr/share/doc/lunduke-space/COPYING"
+cp "$ROOT/debian/copyright" "$DEST/usr/share/doc/lunduke-space/copyright"
+gzip -9n -c "$ROOT/debian/changelog" > "$DEST/usr/share/doc/lunduke-space/changelog.Debian.gz"
+gzip -9n -c "$ROOT/debian/lunduke-space.6" > "$DEST/usr/share/man/man6/lunduke-space.6.gz"
+# Not a Debian upload, so the initial changelog does not close an ITP bug.
+mkdir -p "$DEST/usr/share/lintian/overrides"
+cp "$ROOT/debian/lunduke-space.lintian-overrides" \
+  "$DEST/usr/share/lintian/overrides/lunduke-space"
+chmod 0644 "$DEST/usr/share/doc/lunduke-space/copyright" \
+  "$DEST/usr/share/doc/lunduke-space/changelog.Debian.gz" \
+  "$DEST/usr/share/man/man6/lunduke-space.6.gz" \
+  "$DEST/usr/share/lintian/overrides/lunduke-space"
+if [ -e "$DEST/usr/share/doc/lunduke-space/COPYING" ]; then
+  echo "packaging/build-deb.sh: COPYING must not be installed under /usr/share/doc" >&2
+  exit 1
+fi
 
 mkdir -p "$DEST/debian"
 cp "$ROOT/debian/control" "$DEST/debian/control"
