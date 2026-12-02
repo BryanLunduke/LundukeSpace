@@ -28,7 +28,7 @@
 		{
 			"Set_Default"		"Space"
 			"title"		"Lunduke Space (Steam Deck)"
-			"description"		"Matches the in-game controls. Left stick or D-pad rotate, R2 thrust, A fire, L2 or B shield, Menu pause. Left trackpad click is the D-pad."
+			"description"		"Matches the in-game controls. Left stick or D-pad rotate, R2 thrust, A fire, L2 or B shield, Menu pause. Left trackpad click is the D-pad. With STEERING: POINT in OPTIONS, the right stick or right trackpad points the ship."
 		}
 	}
 	"actions"
@@ -148,7 +148,7 @@
 		"id"		"4"
 		"mode"		"joystick_move"
 		"name"		""
-		"description"		"Right stick: unused"
+		"description"		"Right stick: point-to-steer (OPTIONS > STEERING: POINT), else unused"
 		"inputs"
 		{
 			"click"
@@ -462,9 +462,9 @@
 	"group"
 	{
 		"id"		"2"
-		"mode"		"absolute_mouse"
+		"mode"		"joystick_move"
 		"name"		""
-		"description"		"Right trackpad: mouse pointer (not used by the game)"
+		"description"		"Right trackpad: right stick (point-to-steer when OPTIONS > STEERING is POINT)"
 		"inputs"
 		{
 			"click"
@@ -475,7 +475,7 @@
 					{
 						"bindings"
 						{
-							"binding"		"mouse_button LEFT, , "
+							"binding"		"xinput_button JOYSTICK_RIGHT, , "
 						}
 					}
 				}
@@ -483,6 +483,10 @@
 				{
 				}
 			}
+		}
+		"settings"
+		{
+			"output_joystick"		"1"
 		}
 	}
 	"preset"

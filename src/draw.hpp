@@ -42,6 +42,7 @@ struct DrawOptions {
     bool motion = true;      // screen shake, flicker, beam jitter (draw_app takes it from the App)
     bool beam = true;        // XY beam look: long spans thinner and dimmer, hot dots where the beam stops
     bool tips = true;        // first-crate tips (off in the attract demo)
+    bool threat = true;      // THREAT HUD: incoming-shot chevrons and nose-target brackets (draw_app takes it from the App)
     Afterglow *afterglow = nullptr;  // optional trail state, kept by the caller
     // How far through the next fixed step this frame falls (FramePacer::alpha);
     // below 1, a running game is drawn posed between its last two steps.

@@ -44,7 +44,7 @@ double story_length(bool ending);
 // Panel index at time t (seconds into the story), and the time into that panel.
 int story_panel_at(bool ending, double t, double *local = nullptr);
 
-enum class TitleItem { Play, Scores, Controls, Display, Effects, Sound, Beam, Quit, Options, Music, Sfx, Back, Fullscreen };
+enum class TitleItem { Play, Scores, Controls, Display, Effects, Sound, Beam, Quit, Options, Music, Sfx, Back, Fullscreen, Threat, Steering };
 
 // Pause menu rows.
 enum class PauseItem { Resume, Restart, Options, Quit };
@@ -64,6 +64,8 @@ public:
     void set_motion_fx(bool on);
     void toggle_motion_fx();
     void toggle_beam();
+    void toggle_threat_hud();
+    void toggle_steering();
 
     Screen screen() const { return screen_; }
     double screen_time() const { return screen_t_; }
@@ -121,6 +123,10 @@ public:
     bool motion_fx() const { return fx_; }
     // XY beam look (dwell-modulated lines); off draws plain even strokes.
     bool beam() const { return beam_; }
+    // THREAT HUD: chevrons for incoming shots and brackets on the nose target (L3).
+    bool threat_hud() const { return threat_; }
+    // STEERING: POINT (the stick sets the heading) or ROTATE (the classic, default).
+    bool steer_point() const { return steer_point_; }
     bool quit_requested() const { return quit_; }
     const std::string &initials() const { return initials_; }
     int entry_pos() const { return entry_pos_; }
@@ -173,6 +179,8 @@ private:
     DisplayMode display_ = DisplayMode::Vector;
     bool fx_ = true;
     bool beam_ = true;
+    bool threat_ = true;
+    bool steer_point_ = false;
     bool quit_ = false;
     std::string initials_ = "AAA";
     int entry_pos_ = 0;

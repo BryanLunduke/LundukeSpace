@@ -10,6 +10,7 @@
 #include "vec.hpp"
 
 #include <array>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -73,6 +74,9 @@ struct Input {
     bool thrust = false;
     bool fire = false;  // held; the game fires on the press edge and auto-repeats slowly
     bool shield = false;
+    // Point-to-steer (OPTIONS > STEERING: POINT): the heading the stick points at,
+    // in radians, or NaN for none. The ship turns toward it at the usual top rate.
+    double steer = std::numeric_limits<double>::quiet_NaN();
 };
 
 struct Ship {
@@ -109,6 +113,8 @@ struct Enemy {
     double flash = 0.0;                // seconds of hit flash left
     Vec2 prev_pos;                     // where the step began, for drawing between steps
     bool has_prev = false;
+    bool detached = false;             // Pod: left the rim to hunt the ship (THE OBSERVER)
+    int half = 0;                      // Core: 0 whole, 1 or 2 after it splits (HIVE OF KORR)
 };
 
 // A reinforcement gate: opens for kGateTime, then the enemy warps in.
@@ -195,6 +201,25 @@ struct ClearTally {
     double time_bonus = 0;   // score attack seconds added
 };
 
+// A mothership core coming apart: its own edges fly off one by one (cosmetic).
+struct Unzip {
+    Vec2 pos;
+    Vec2 vel;
+    double rx = 0, ry = 0, rz = 0;  // the pose it died in
+    double radius = 64;
+    double life = 0, max_life = 1.1;
+};
+
+// A faint dashed ring left where something died; fades over kScorchLife.
+struct Scorch {
+    Vec2 pos;
+    double radius = 20;
+    int color = 0;
+    double age = 0;
+};
+inline constexpr int kMaxScorch = 24;
+inline constexpr double kScorchLife = 20.0;
+
 // An expanding shock ring drawn around a big explosion.
 struct Ring {
     Vec2 pos;
@@ -268,6 +293,34 @@ std::string boss_name(int sector);
 inline constexpr double kCoreRadius = 64.0;
 inline constexpr double kPodOrbit = 118.0;
 inline constexpr double kPodRadius = 24.0;
+// Prism shots in sectors 1-2 fly at this fraction of enemy_shot_speed (B1, round 3).
+inline constexpr double kEarlyPrismShot = 0.8;
+// Each sector's mothership has one signature move, always signalled
+// kTraitTelegraph seconds before it happens. Later laps repeat the six.
+enum class BossTrait {
+    Plain,    // CARRIER ARGUS: the plain wheel
+    Reverse,  // DREADNOUGHT VESTA: the pod ring stops and spins back the other way, faster
+    Split,    // HIVE OF KORR: at half strength the bare core splits into two halves
+    Twin,     // WARDEN NOX: a mirror image across the wrap fires with it while the pods hold
+    Seekers,  // THE OBSERVER: pods let go of the rim and hunt the ship
+    Jump,     // SOLAR TYRANT: the whole mothership jumps across the field
+};
+BossTrait boss_trait(int sector);
+const char *boss_trait_name(BossTrait t);   // "REVERSING RING", ...
+inline constexpr double kTraitTelegraph = 1.2;  // seconds of warning before every trait move
+inline constexpr double kTraitFirst = 5.0;      // first move after the mothership arrives
+inline constexpr double kReverseEvery = 7.0;
+inline constexpr double kReverseBoost = 1.8;    // ring spin right after a reversal
+inline constexpr double kSeekEvery = 8.0;
+inline constexpr int kMaxSeekers = 2;
+inline constexpr double kSeekerTop = 85.0;      // a hunting pod's top speed (the ship tops 540)
+inline constexpr double kJumpEvery = 7.5;
+inline constexpr double kJumpClear = 300.0;     // a jump never lands closer than this to the ship
+inline constexpr int kTwinEvery = 2;            // the twin fires on every second shielded volley
+class Game;
+// Shots and spread of the core's fan right now (the telegraph draws the same).
+int core_fan_shots(const Game &g, const Enemy &core);
+double core_fan_spread(const Game &g, const Enemy &core);
 // Attack telegraphs: how long a shot is signalled before it fires.
 inline constexpr double kTelegraph = 0.55;
 inline constexpr double kCoreTelegraph = 0.8;
@@ -306,6 +359,22 @@ public:
     // 1 = as it is), for drawing between fixed steps on a fast display. Moving
     // things only: rules, timers and scores are those of the current step.
     Game interpolated(double alpha) const;
+
+    // Round 3: mothership traits, unzip and scorch, shield ripple, boss arrival.
+    BossTrait trait() const { return boss_trait(sector()); }
+    double trait_charge() const;              // 0..1 while a trait move is signalled, else 0
+    Vec2 trait_target() const { return trait_to_; }  // Jump: where it lands
+    int trait_slot() const { return trait_slot_; }    // Seekers: the pod about to let go (-1 none)
+    double ring_spin() const { return ring_spin_; }   // Reverse: current ring direction and speed (1 = normal)
+    bool twin_active() const;                 // Twin: the mirror image is up
+    Vec2 twin_pos() const;
+    double twin_aim() const { return twin_aim_; }
+    bool twin_fires_next() const { return twin_volley_ % kTwinEvery == kTwinEvery - 1; }
+    const std::vector<Unzip> &unzips() const { return unzips_; }
+    const std::vector<Scorch> &scorches() const { return scorches_; }
+    double shield_hit_angle() const { return shield_hit_a_; }  // where the last shield hit landed (from the ship)
+    bool boss_incoming() const { return phase_ == Phase::WaveIntro && boss_wave(wave_); }
+    Vec2 boss_arrival() const { return boss_at_; }   // where the next mothership will appear
 
     // Setup helpers (tests, the attract demo).
     void start_wave(int wave);
@@ -484,10 +553,40 @@ private:
     bool wave_start_pending_ = false;
     bool fire_edge_ = false;
     void spawn_boss();
+    Vec2 pick_boss_spot_rng();
+    void update_trait(Enemy &core);
+    void split_core(size_t index);
+    void add_scorch(Vec2 at, double radius, int color);
+    void core_volley(Enemy &core, Vec2 from, double aim, int shots, double spread, double speed);
+    double trait_t_ = 0.0, trait_tele_ = 0.0;
+    Vec2 trait_to_{};
+    int trait_slot_ = -1;
+    double ring_spin_ = 1.0, ring_dir_ = 1.0;
+    bool split_pending_ = false;
+    double twin_aim_ = 0.0;
+    int twin_volley_ = 0;
+    Vec2 boss_at_{};
+    std::vector<Unzip> unzips_;
+    std::vector<Scorch> scorches_;
+    double shield_hit_a_ = 0.0;
     void update_boss(Enemy &core);
     void open_gate();
     void hit_part(size_t index, Vec2 at);  // a shot on a multi-hit part
 };
+
+// Round 3 HUD helpers (OPTIONS > THREAT HUD).
+// A hostile shot that will pass within `miss` world units of the ship inside
+// `horizon` seconds: its bearing from the ship and the time to its closest pass.
+struct Threat {
+    Vec2 pos;
+    double bearing = 0.0;
+    double t = 0.0;
+};
+std::vector<Threat> incoming_threats(const Game &g, double horizon = 0.9, double miss = 40.0);
+// The enemy the nose already points at (within 0.35 rad, 700 units), or null. No aim help.
+const Enemy *lock_target(const Game &g);
+// Where a shot fired now would meet that enemy (its lead point).
+Vec2 lead_point(const Game &g, const Enemy &e);
 
 // Simple pilot for the title-screen attract demo and the UI self-test:
 // turn toward the closest threat, shoot, and shield when something is close.

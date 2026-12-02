@@ -7,7 +7,7 @@ sanenv = []
 if get_option('b_sanitize').contains('thread')
   sanenv = ['TSAN_OPTIONS=suppressions=' + meson.current_source_dir() / 'tsan.supp']
 endif
-foreach t : ['wrap_collide', 'split_score', 'waves', 'highscores', 'vector_art', 'app_flow', 'render', 'synth', 'crt', 'retro', 'sectors', 'boss', 'look', 'audio', 'modes', 'testpass']
+foreach t : ['wrap_collide', 'split_score', 'waves', 'highscores', 'vector_art', 'app_flow', 'render', 'synth', 'crt', 'retro', 'sectors', 'boss', 'look', 'audio', 'modes', 'testpass', 'round3']
   # crt also links the pre-speed-up filter, kept as the reference for the pixel-diff tests.
   srcs = t == 'crt' ? [t + '.cpp', 'crt_reference.cpp'] : [t + '.cpp']
   exe = executable(t, srcs, dependencies: [lunduke_space_core_dep])

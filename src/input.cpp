@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace space {
 
@@ -74,12 +75,29 @@ void strongest_stick(const std::vector<RawPad> &pads, double *lx, double *ly)
     }
 }
 
-Input merge_pads(const std::vector<RawPad> &pads, Input keyboard)
+double stick_heading(double x, double y)
+{
+    if (std::hypot(x, y) <= kStickDeadzone) return std::numeric_limits<double>::quiet_NaN();
+    return std::atan2(y, x);
+}
+
+Input merge_pads(const std::vector<RawPad> &pads, Input keyboard, bool point)
 {
     Input in = keyboard;
     double lx = 0, ly = 0;
     strongest_stick(pads, &lx, &ly);
     double turn = in.turn + stick_turn(lx, ly);
+    if (point) {
+        // Point-to-steer: the stick pushed furthest, left or right (or the Deck's
+        // right trackpad, which Steam sends as the right stick), sets the heading.
+        double best = kStickDeadzone, hx = 0, hy = 0;
+        for (const auto &p : pads) {
+            const double ml = std::hypot(p.lx, p.ly), mr = std::hypot(p.rx, p.ry);
+            if (ml > best) { best = ml; hx = p.lx; hy = p.ly; }
+            if (mr > best) { best = mr; hx = p.rx; hy = p.ry; }
+        }
+        if (best > kStickDeadzone) in.steer = stick_heading(hx, hy);
+    }
     bool dl = false, dr = false;
     for (const auto &p : pads) {
         dl = dl || p.dleft;
@@ -90,17 +108,32 @@ Input merge_pads(const std::vector<RawPad> &pads, Input keyboard)
     }
     if (dl) turn -= 1;
     if (dr) turn += 1;
-    in.thrust = in.thrust || stick_thrust(lx, ly);
+    if (!point) in.thrust = in.thrust || stick_thrust(lx, ly);
     in.turn = std::clamp(turn, -1.0, 1.0);
     return in;
 }
 
-std::vector<ControlRow> control_rows(PadKind k)
+std::vector<ControlRow> control_rows(PadKind k, bool point)
 {
     auto b = [k](PadButton x) { return std::string(button_label(k, x)); };
+    const std::string thrust = b(PadButton::RightTrigger) + " / " + b(PadButton::RightShoulder) + " / D-PAD UP";
+    if (point) {
+        // STEERING: POINT. The stick sets the heading; thrust is on the buttons only.
+        return {
+            {"STEER", "LEFT RIGHT / A D", k == PadKind::SteamDeck ? "POINT STICK / RIGHT PAD" : "POINT EITHER STICK"},
+            {"THRUST", "UP / W", thrust},
+            {"FIRE", "SPACE / CTRL", b(PadButton::South) + " / " + b(PadButton::West)},
+            {"SHIELD", "DOWN / S / SHIFT", b(PadButton::East) + " / " + b(PadButton::LeftTrigger) + " / " + b(PadButton::LeftShoulder) + " / D-PAD DOWN"},
+            {"PAUSE", "ESC / P", b(PadButton::Start)},
+            {"SOUND", "M", "IN OPTIONS"},
+            {"DISPLAY", "C (IN MENUS)", b(PadButton::North) + " (IN MENUS)"},
+            {"STEERING", "IN OPTIONS", "IN OPTIONS"},
+            {"FULLSCREEN", "F11", "IN OPTIONS"},
+        };
+    }
     return {
         {"ROTATE", "LEFT RIGHT / A D", "STICK / D-PAD"},
-        {"THRUST", "UP / W", b(PadButton::RightTrigger) + " / " + b(PadButton::RightShoulder) + " / D-PAD UP / STICK UP"},
+        {"THRUST", "UP / W", thrust + " / STICK UP"},
         {"FIRE", "SPACE / CTRL", b(PadButton::South) + " / " + b(PadButton::West)},
         {"SHIELD", "DOWN / S / SHIFT", b(PadButton::East) + " / " + b(PadButton::LeftTrigger) + " / " + b(PadButton::LeftShoulder) + " / D-PAD DOWN"},
         {"PAUSE", "ESC / P", b(PadButton::Start)},
