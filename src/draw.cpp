@@ -610,6 +610,104 @@ std::string score_text(long s)
     return buf;
 }
 
+std::string clock_text(double seconds)
+{
+    const int s = std::max(0, int(std::ceil(seconds)));
+    char buf[16];
+    std::snprintf(buf, sizeof buf, "%d:%02d", s / 60, s % 60);
+    return buf;
+}
+
+double letterbox_amount(const Game &g);
+
+// Mission computer: a faint wireframe instrument strip along the bottom.
+// Sector and wave pips (the mothership pip is a hexagon), threat pips, the
+// hostiles still out there and the mode's own readout. Not a radar: it
+// never shows where anything is. Pips are filled or hollow so it reads in
+// CRT B&W too.
+void mission_panel(Lines &L, const View &v, const Game &g, double t, bool motion)
+{
+    if (g.phase() == Phase::Tunnel) return;
+    const double fade = 1.0 - std::min(1.0, letterbox_amount(g) * 1.5);
+    if (fade <= 0.02) return;
+    const double cx = v.w * 0.5, y = v.h - 34, hw = 330;
+    auto seg = [&](double ax, double ay, double bx, double by, int c, double a) { L.add(v.X(ax), v.Y(ay), v.X(bx), v.Y(by), c, a * fade); };
+    // Frame: a top rail with notched ends.
+    seg(cx - hw, y - 20, cx - hw + 14, y - 26, kBlue, 0.55);
+    seg(cx - hw + 14, y - 26, cx + hw - 14, y - 26, kBlue, 0.4);
+    seg(cx + hw - 14, y - 26, cx + hw, y - 20, kBlue, 0.55);
+    seg(cx - hw, y - 20, cx - hw, y + 14, kBlue, 0.4);
+    seg(cx + hw, y - 20, cx + hw, y + 14, kBlue, 0.4);
+    seg(cx - 120, y - 26, cx - 120, y + 10, kBlue, 0.25);
+    seg(cx + 110, y - 26, cx + 110, y + 10, kBlue, 0.25);
+    // Sector and its five waves.
+    const int sec = g.sector(), in = wave_in_sector(g.wave());
+    text(L, v, "SECTOR " + score_text(sec), cx - hw + 12, y - 16, 11, kCyan, 0.85 * fade);
+    for (int i = 1; i <= kWavesPerSector; ++i) {
+        const double px = cx - hw + 22 + (i - 1) * 34, py = y + 4;
+        const bool done = i < in || (i == in && g.phase() == Phase::Rest);
+        const bool cur = i == in && !done;
+        const double pa = cur && motion ? 0.6 + 0.4 * (0.5 + 0.5 * std::sin(t * 5.0)) : (done ? 0.95 : 0.45);
+        const int pc = i == kWavesPerSector ? kOrange : kGreen;
+        if (i == kWavesPerSector) {
+            for (int k = 0; k < 6; ++k) {
+                const double a0 = k * kPi / 3, a1 = a0 + kPi / 3;
+                seg(px + std::cos(a0) * 9, py + std::sin(a0) * 9, px + std::cos(a1) * 9, py + std::sin(a1) * 9, pc, pa);
+            }
+        } else {
+            seg(px - 7, py, px, py - 7, pc, pa);
+            seg(px, py - 7, px + 7, py, pc, pa);
+            seg(px + 7, py, px, py + 7, pc, pa);
+            seg(px, py + 7, px - 7, py, pc, pa);
+        }
+        if (done || cur) {
+            seg(px - 4, py, px + 4, py, pc, pa);
+            seg(px, py - 4, px, py + 4, pc, pa);
+        }
+    }
+    // Threat pips: ten bars that rise in height.
+    const double th = threat_level(g);
+    const int lit = int(std::lround(th * 10.0));
+    text(L, v, "THREAT", cx - 104, y - 16, 11, lit >= 8 ? kRed : kCyan, 0.85 * fade);
+    for (int i = 0; i < 10; ++i) {
+        const double bx = cx - 100 + i * 20, h = 6 + i * 1.3;
+        const bool on = i < lit;
+        const int c = i >= 7 ? kRed : (i >= 4 ? kYellow : kGreen);
+        seg(bx, y + 12, bx, y + 12 - h, on ? c : kBlue, on ? 0.95 : 0.3);
+        if (on) seg(bx + 5, y + 12, bx + 5, y + 12 - h, c, 0.95);
+    }
+    // Hostiles and the mode readout.
+    const int left = g.enemies_left();
+    char hb[32];
+    std::snprintf(hb, sizeof hb, "HOSTILES %02d", std::min(99, left));
+    text(L, v, hb, cx + 124, y - 16, 11, kWhite, 0.85 * fade);
+    std::string mode_line;
+    int mode_col = kCyan;
+    double mode_a = 0.85;
+    switch (g.mode()) {
+    case GameMode::Endless: {
+        const int acc = g.shots() > 0 ? int(100.0 * double(g.hits()) / double(g.shots()) + 0.5) : 0;
+        mode_line = "HIT RATE " + score_text(std::min(acc, 100)) + "%";
+        break;
+    }
+    case GameMode::ScoreAttack:
+        mode_line = "TIME " + clock_text(g.attack_left());
+        if (g.attack_left() < 20.0) {
+            mode_col = kRed;
+            mode_a = motion ? (std::fmod(t, 0.5) < 0.3 ? 1.0 : 0.5) : 1.0;
+        } else {
+            mode_col = kYellow;
+        }
+        break;
+    case GameMode::Gauntlet: mode_line = "COURSE " + score_text(std::min(g.wave(), kGauntletWaves)) + "/" + score_text(kGauntletWaves); break;
+    case GameMode::BossRush:
+        mode_line = "MOTHERSHIP " + score_text(std::min(kBossRushBosses, g.bosses_down() + 1)) + "/" + score_text(kBossRushBosses);
+        mode_col = kOrange;
+        break;
+    }
+    text(L, v, mode_line, cx + 124, y + 2, g.mode() == GameMode::ScoreAttack ? 14 : 11, mode_col, mode_a * fade);
+}
+
 void hud(Lines &L, const View &v, const Game &g, double t, bool motion)
 {
     if (g.red_alert()) {
@@ -642,10 +740,17 @@ void hud(Lines &L, const View &v, const Game &g, double t, bool motion)
     L.add(v.X(gx), v.Y(gy + gh), v.X(gx + gw), v.Y(gy + gh), kCyan, 0.6);
     L.add(v.X(gx), v.Y(gy), v.X(gx), v.Y(gy + gh), kCyan, 0.6);
     L.add(v.X(gx + gw), v.Y(gy), v.X(gx + gw), v.Y(gy + gh), kCyan, 0.6);
-    const int ticks = int(g.shield() * 20 + 0.5);
-    for (int i = 0; i < ticks; ++i) {
-        const double tx = gx + 4 + i * (gw - 8) / 19.0;
-        L.add(v.X(tx), v.Y(gy + 3), v.X(tx), v.Y(gy + gh - 3), g.shield() < 0.25 ? kRed : kCyan, 0.9);
+    // A lattice bar: each tenth of the shield is a crossed cell, so the level
+    // reads by shape as well as colour (CRT B&W).
+    const double cells = g.shield() * 10.0;
+    const int col = g.shield() < 0.25 ? kRed : kCyan;
+    for (int i = 0; i < 10; ++i) {
+        const double fill = std::clamp(cells - i, 0.0, 1.0);
+        if (fill <= 0.0) break;
+        const double cx0 = gx + 2 + i * (gw - 4) / 10.0, cw = (gw - 4) / 10.0 * fill;
+        L.add(v.X(cx0 + 1), v.Y(gy + 2), v.X(cx0 + cw - 1), v.Y(gy + gh - 2), col, 0.9);
+        L.add(v.X(cx0 + 1), v.Y(gy + gh - 2), v.X(cx0 + cw - 1), v.Y(gy + 2), col, 0.9);
+        L.add(v.X(cx0 + cw - 1), v.Y(gy + 2), v.X(cx0 + cw - 1), v.Y(gy + gh - 2), col, 0.6);
     }
     const std::string wave = "WAVE " + score_text(g.wave());
     text(L, v, wave, v.w - 24 - text_width(wave, 16), 20, 16, kGreen);
@@ -668,6 +773,7 @@ void hud(Lines &L, const View &v, const Game &g, double t, bool motion)
         if (pods > 0) text_center(L, v, "SHIELDED - " + score_text(pods) + " PODS", v.w * 0.5, by + 16, 10, kCyan, 0.8);
         else text_center(L, v, "CORE EXPOSED", v.w * 0.5, by + 16, 10, kRed, std::fmod(t, 0.5) < 0.32 ? 1.0 : 0.5);
     }
+    mission_panel(L, v, g, t, motion);
 }
 
 const char *kind_name(Kind k)
@@ -1394,6 +1500,345 @@ void gallery(Lines &L, const View &v, double x, double y, double t, int spot = -
     }
 }
 
+// A view zoomed by z about a layout point (for close-ups in the story).
+View zoom_view(const View &v, double z, Vec2 focus, int wpx, int hpx)
+{
+    View o = v;
+    o.scale = v.scale * z;
+    o.ox = wpx * 0.5 - focus.x * o.scale;
+    o.oy = hpx * 0.5 - focus.y * o.scale;
+    o.bx0 = (0 - o.ox) / o.scale;
+    o.bx1 = (wpx - o.ox) / o.scale;
+    o.by0 = (0 - o.oy) / o.scale;
+    o.by1 = (hpx - o.oy) / o.scale;
+    return o;
+}
+
+// A docking bay seen head-on: an outer and inner frame joined in depth,
+// girders, clamps and marker lights.
+void dock(Lines &L, const View &v, double cx, double cy, double t, double a, double clamps)
+{
+    auto seg = [&](double ax, double ay, double bx, double by, int c, double al) { L.add(v.X(ax), v.Y(ay), v.X(bx), v.Y(by), c, al * a); };
+    const double ow = 380, oh = 210, iw = 210, ih = 115;
+    const double ox[4] = {-ow, ow, ow, -ow}, oy[4] = {-oh, -oh, oh, oh}, ix[4] = {-iw, iw, iw, -iw}, iy[4] = {-ih, -ih, ih, ih};
+    for (int i = 0; i < 4; ++i) {
+        const int j = (i + 1) % 4;
+        seg(cx + ox[i], cy + oy[i], cx + ox[j], cy + oy[j], kBlue, 0.9);
+        seg(cx + ix[i], cy + iy[i], cx + ix[j], cy + iy[j], kBlue, 0.6);
+        seg(cx + ox[i], cy + oy[i], cx + ix[i], cy + iy[i], kBlue, 0.5);
+    }
+    // Depth ribs.
+    for (int k = 1; k < 4; ++k) {
+        const double f = k / 4.0;
+        const double w = ow + (iw - ow) * f, h = oh + (ih - oh) * f;
+        seg(cx - w, cy + h, cx + w, cy + h, kBlue, 0.25);
+        seg(cx - w, cy - h, cx + w, cy - h, kBlue, 0.25);
+    }
+    // Girders across the mouth.
+    for (int k = 0; k < 6; ++k) {
+        const double x0 = cx - ow + k * (2 * ow / 6), x1 = x0 + 2 * ow / 6;
+        seg(x0, cy - oh - 24, x1, cy - oh, kWhite, 0.35);
+        seg(x0, cy - oh, x1, cy - oh - 24, kWhite, 0.35);
+    }
+    seg(cx - ow, cy - oh - 24, cx + ow, cy - oh - 24, kWhite, 0.45);
+    // Clamps: they swing open as `clamps` goes 0 -> 1.
+    for (int sd = -1; sd <= 1; sd += 2) {
+        const double bx = cx + sd * 62, open = clamps * 46;
+        seg(bx + sd * open, cy - 30, bx + sd * open, cy + 30, kOrange, 0.9);
+        seg(bx + sd * open, cy - 30, bx + sd * (open + 18), cy - 30, kOrange, 0.9);
+        seg(bx + sd * open, cy + 30, bx + sd * (open + 18), cy + 30, kOrange, 0.9);
+    }
+    // Marker lights blink in turn.
+    for (int k = 0; k < 8; ++k) {
+        const double lx = cx - ow + 20 + k * ((2 * ow - 40) / 7.0), ly = cy + oh - 14;
+        const bool on = int(t * 4.0) % 8 == k;
+        seg(lx - 4, ly, lx + 4, ly, on ? kYellow : kRed, on ? 1.0 : 0.35);
+        seg(lx, ly - 4, lx, ly + 4, on ? kYellow : kRed, on ? 1.0 : 0.35);
+    }
+}
+
+// A wire planet: a circle with latitude ellipses and a tilted ring.
+void planet(Lines &L, const View &v, double cx, double cy, double r, double t, double a)
+{
+    const int n = 40;
+    auto ell = [&](double rx, double ry, double rot, double y0, int c, double al) {
+        for (int i = 0; i < n; ++i) {
+            const double a0 = 2 * kPi * i / n, a1 = 2 * kPi * (i + 1) / n;
+            auto P = [&](double q) {
+                const double x = std::cos(q) * rx, y = std::sin(q) * ry + y0;
+                return Vec2{cx + x * std::cos(rot) - y * std::sin(rot), cy + x * std::sin(rot) + y * std::cos(rot)};
+            };
+            const Vec2 p0 = P(a0), p1 = P(a1);
+            L.add(v.X(p0.x), v.Y(p0.y), v.X(p1.x), v.Y(p1.y), c, al * a);
+        }
+    };
+    ell(r, r, 0, 0, kCyan, 0.8);
+    for (int k = -2; k <= 2; ++k) {
+        const double yy = k * r * 0.33, rr = std::sqrt(std::max(0.0, r * r - yy * yy));
+        ell(rr, rr * 0.18, 0, yy, kBlue, 0.45);
+    }
+    const double sp = std::fmod(t * 0.3, 1.0);
+    for (int k = 0; k < 3; ++k) {
+        const double ph = (k / 3.0 + sp) * kPi;
+        ell(r * std::abs(std::cos(ph)), r, 0, 0, kBlue, 0.35);
+    }
+    ell(r * 1.7, r * 0.34, -0.32, 0, kOrange, 0.6);
+}
+
+// The Kestrel at any size: a close-up through a zoomed view, with its plume.
+void hero(Lines &L, const View &v, int wpx, int hpx, Vec2 at, double angle, double size, double t, bool motion, double a, bool lattice = false)
+{
+    const double z = size / (kShipRadius * 1.15);
+    const View zv = zoom_view(v, z, at, wpx, hpx);
+    Ship s;
+    s.pos = at;
+    s.angle = angle;
+    s.vel = from_angle(angle) * 260.0;
+    s.plume = 1.0;
+    s.thrusting = true;
+    L.set_fx(a, 0, 0);
+    ship(L, zv, s, ShipModel::Kestrel, t, false, motion);
+    if (lattice) shield_lattice(L, zv, at, t, 1.0, 0.0);
+    L.set_fx(1.0, 0, 0);
+}
+
+std::string fill_caption(const std::string &cap, const App &app)
+{
+    const Game *g = app.game();
+    const int sec = g ? g->sector() : 1;
+    auto rep = [](std::string s, const std::string &key, const std::string &val) {
+        const size_t i = s.find(key);
+        if (i != std::string::npos) s.replace(i, key.size(), val);
+        return s;
+    };
+    std::string c = cap;
+    if (c == "%FALL") {
+        if (g && g->bosses_down() > 1) return score_text(g->bosses_down()) + " MOTHERSHIPS FALL.";
+        if (g && g->bosses_down() == 1) return "THE MOTHERSHIP FALLS.";
+        return "THE SWARM PRESSES ON.";
+    }
+    if (c == "%STATS") return std::string(mode_name(g ? g->mode() : GameMode::Endless)) + " - THE LOG";
+    if (c == "%CLOSE") return g && g->won() ? "THE BELT IS QUIET.  FOR NOW." : "THE SWARM WILL BE BACK.  SO WILL YOU.";
+    return rep(c, "%N", score_text(sec));
+}
+
+// The story: one staged scene per panel, a typed caption between letterbox
+// bars, fades between panels. Fire skips it.
+void story_screen(cairo_t *cr, int wpx, int hpx, const App &app, const DrawOptions &opt, bool ending)
+{
+    const View v = make_view(wpx, hpx, app.world_w(), kWorldH);
+    const double T = app.screen_time();
+    double lt = 0;
+    const int idx = story_panel_at(ending, T, &lt);
+    const StoryPanel &pn = story_panels(ending)[size_t(idx)];
+    const double a = std::clamp(lt / 0.6, 0.0, 1.0) * std::clamp((pn.dur - lt) / 0.6, 0.0, 1.0);
+    const double k = std::clamp(lt / pn.dur, 0.0, 1.0);
+    const double cx = v.w * 0.5, cy = kWorldH * 0.47;
+    const bool jump = !ending && idx == 2;
+    stars(cr, v, opt.time, jump ? 1.0 : (!ending && idx == 1 ? 0.5 : 0.0));
+    Lines L;
+    const Game *g = app.game();
+    if (!ending) {
+        switch (idx) {
+        case 0: {  // the dock; the clamps open and the Kestrel rises out
+            dock(L, v, cx, cy, opt.time, a, std::clamp((lt - 1.2) / 1.0, 0.0, 1.0));
+            const double rise = std::clamp((lt - 2.4) / 3.0, 0.0, 1.0);
+            hero(L, v, wpx, hpx, {cx, cy - rise * rise * 420.0}, -kPi * 0.5, 34 + 40 * rise, opt.time, opt.motion, a);
+            break;
+        }
+        case 1:  // a close pass, left to right
+            hero(L, v, wpx, hpx, {v.w * (-0.15 + 1.3 * k), cy + 40 - 80 * k}, -0.06, 120, opt.time, opt.motion, a);
+            break;
+        case 2: {  // the jump
+            for (int i = 0; i < 12; ++i) {
+                const double z = std::fmod(i / 12.0 * 6.0 - lt * 2.6 + 60.0, 6.0) + 0.35;
+                const double r = 70.0 / z * 4.0;
+                const int c = (i % 3 == 0) ? kCyan : (i % 3 == 1 ? kBlue : kWhite);
+                const double ra = std::min(1.0, 0.25 + 1.2 / z) * a;
+                for (int j = 0; j < 10; ++j) {
+                    const double a0 = 2 * kPi * j / 10 + i * 0.11, a1 = a0 + 2 * kPi / 10;
+                    L.add(v.X(cx + std::cos(a0) * r), v.Y(cy + std::sin(a0) * r * 0.62), v.X(cx + std::cos(a1) * r), v.Y(cy + std::sin(a1) * r * 0.62),
+                          c, ra);
+                }
+            }
+            hero(L, v, wpx, hpx, {cx, cy + 20}, -kPi * 0.5, 44, opt.time, opt.motion, a);
+            break;
+        }
+        case 3: {  // a Cube tumbling in out of the dark
+            const double r = 6.0 * std::pow(22.0, k);
+            model(L, v, enemy_model(Kind::Cube), opt.time * 0.9, opt.time * 1.3, opt.time * 0.4, r, cx + 160 * (1 - k), cy - 60 * (1 - k),
+                  std::min(1.0, 0.3 + k) * a);
+            hero(L, v, wpx, hpx, {cx - 260, cy + 190}, -0.9, 30, opt.time, opt.motion, a);
+            break;
+        }
+        case 4: {  // a mothership and its pods
+            const double z = 2.2;
+            model(L, v, enemy_model(Kind::Core), 0, 0, opt.time * 0.3, kCoreRadius * z * 0.9, cx, cy, a);
+            for (int i = 0; i < 5; ++i) {
+                const double an = opt.time * 0.5 + 2 * kPi * i / 5;
+                const double px = cx + std::cos(an) * kPodOrbit * z * 0.9, py = cy + std::sin(an) * kPodOrbit * z * 0.9 * 0.6;
+                model(L, v, enemy_model(Kind::Pod), opt.time, 0.4, an, kPodRadius * z, px, py, a);
+                L.add(v.X(cx + std::cos(an) * kCoreRadius * z * 0.9), v.Y(cy + std::sin(an) * kCoreRadius * z * 0.9 * 0.6), v.X(px), v.Y(py),
+                      kOrange, 0.5 * a);
+            }
+            break;
+        }
+        default: {  // the pilot's moment: logo, the Kestrel with its shield up
+            logo(L, v, 150, opt.time, true);
+            hero(L, v, wpx, hpx, {cx, cy + 60}, -kPi * 0.5, 54, opt.time, opt.motion, a, true);
+            break;
+        }
+        }
+    } else {
+        switch (idx) {
+        case 0: {  // the fall: shock rings and wreckage, or the swarm still coming
+            if (g && g->bosses_down() > 0) {
+                for (int i = 0; i < 4; ++i) {
+                    const double kk = std::clamp(k * 1.4 - i * 0.18, 0.0, 1.0);
+                    if (kk <= 0) continue;
+                    const double r = 30 + kk * 380;
+                    for (int j = 0; j < 28; ++j) {
+                        const double a0 = 2 * kPi * j / 28, a1 = a0 + 2 * kPi / 28 * 0.6;
+                        L.add(v.X(cx + std::cos(a0) * r), v.Y(cy + std::sin(a0) * r), v.X(cx + std::cos(a1) * r), v.Y(cy + std::sin(a1) * r),
+                              i % 2 ? kYellow : kOrange, (1 - kk) * a);
+                    }
+                }
+                for (int j = 0; j < 26; ++j) {
+                    const double an = j * 2.39996, d = 40 + k * (200 + 13 * (j % 7)), len = 26 + j % 5 * 6;
+                    const Vec2 dir = from_angle(an), sd = from_angle(an + 1.2 + k * 3);
+                    const Vec2 p0 = Vec2{cx, cy} + dir * d;
+                    L.add(v.X(p0.x - sd.x * len * 0.5), v.Y(p0.y - sd.y * len * 0.5), v.X(p0.x + sd.x * len * 0.5), v.Y(p0.y + sd.y * len * 0.5),
+                          j % 3 ? kOrange : kRed, (1 - k * 0.7) * a);
+                }
+            } else {
+                for (int i = 0; i < 7; ++i)
+                    model(L, v, enemy_model(i % 2 ? Kind::Cube : Kind::Frame), opt.time * (0.5 + i * 0.1), opt.time * 0.7, i, 24 + i * 4,
+                          v.w * (0.2 + 0.1 * i) - 100 * k, cy + std::sin(i * 1.7) * 160, a);
+            }
+            break;
+        }
+        case 1:  // flying home past the belt's planet
+            planet(L, v, v.w * 0.28, cy, 150, opt.time, a);
+            hero(L, v, wpx, hpx, {v.w * (1.05 - 0.6 * k), cy - 160 + 60 * k}, kPi + 0.1, 70, opt.time, opt.motion, a);
+            break;
+        case 2: {  // the log
+            const int waves = g ? g->waves_cleared() : 0, boss = g ? g->bosses_down() : 0;
+            const long score = g ? g->score() : 0;
+            const int sec = g ? g->sector() : 1;
+            const std::string lines[4] = {"SECTOR REACHED   " + score_text(sec) + "  " + sector_name(sec), "WAVES CLEARED    " + score_text(waves),
+                                          "MOTHERSHIPS DOWN " + score_text(boss), "SCORE            " + score_text(score)};
+            for (int i = 0; i < 4; ++i) {
+                const double la = std::clamp((lt - 0.4 - i * 0.6) * 3.0, 0.0, 1.0) * a;
+                text(L, v, lines[i], cx - 300, 250 + i * 70, 24, i == 3 ? kYellow : kGreen, la);
+            }
+            brackets(L, v, cx - 340, 220, cx + 380, 500, kCyan, 0.6 * a);
+            break;
+        }
+        default: {  // back to the dock
+            const double in = std::clamp((lt - 0.5) / 3.2, 0.0, 1.0);
+            dock(L, v, cx, cy, opt.time, a, 1.0 - std::clamp((lt - 3.7) / 0.8, 0.0, 1.0));
+            hero(L, v, wpx, hpx, {cx, cy - 420 * (1 - in) * (1 - in)}, kPi * 0.5, 74 - 40 * in, opt.time, opt.motion, a);
+            break;
+        }
+        }
+    }
+    L.flush(cr, v.unit, opt.glow);
+    letterbox(cr, v, 1.0);
+    // Caption: typed out under the scene, inside the bottom bar.
+    const std::string cap = fill_caption(pn.caption, app);
+    const size_t shown = std::min(cap.size(), size_t(std::max(0.0, lt - 0.25) * 30.0));
+    text_center(L, v, cap.substr(0, shown), cx, kWorldH - 66, 22, kWhite, 0.95);
+    // Panel dots and the skip hint in the top bar.
+    const int np = int(story_panels(ending).size());
+    for (int i = 0; i < np; ++i) {
+        const double px = cx - (np - 1) * 14 + i * 28;
+        L.add(v.X(px - 5), v.Y(46), v.X(px + 5), v.Y(46), i == idx ? kYellow : kBlue, i == idx ? 1.0 : 0.5);
+    }
+    text(L, v, app.story_from_attract() && !ending ? "PRESS FIRE" : "FIRE TO SKIP", v.w - 190, 38, 12, kCyan, 0.7);
+    if (ending && g) text(L, v, mode_name(g->mode()), 40, 38, 12, kOrange, 0.8);
+    L.flush(cr, v.unit, opt.glow);
+}
+
+// Theatrical initials entry: the Kestrel parked on a hangar deck under a
+// slow starfield, and the three letters on a console in front of it.
+void entry_screen(cairo_t *cr, int wpx, int hpx, const App &app, const DrawOptions &opt)
+{
+    const View v = make_view(wpx, hpx, app.world_w(), kWorldH);
+    stars(cr, v, opt.time * 0.3);
+    Lines L;
+    const double cx = v.w * 0.5;
+    const double a = std::min(1.0, app.screen_time() * 2.0);
+    // Hangar deck in perspective.
+    const double hy = 420, vy = 300;
+    for (int i = -9; i <= 9; ++i) {
+        const double bx = cx + i * 120;
+        const double f = (hy - vy) / (kWorldH - vy);
+        L.add(v.X(cx + (bx - cx) * f), v.Y(hy), v.X(bx), v.Y(kWorldH), kBlue, 0.3 * a);
+    }
+    for (int k = 0; k < 7; ++k) {
+        const double y = hy + (kWorldH - hy) * (k * k) / 36.0;
+        L.add(v.X(0), v.Y(y), v.X(v.w), v.Y(y), kBlue, (0.15 + 0.03 * k) * a);
+    }
+    // The Kestrel, parked nose up on its struts.
+    {
+        const double sx = cx, sy = 360, r = 92;
+        model(L, v, ship_model(ShipModel::Kestrel), 0.0, 0.0, -kPi * 0.5 + 0.06 * std::sin(opt.time * 0.4), r, sx, sy, 0.95 * a);
+        L.add(v.X(sx - 50), v.Y(sy + 60), v.X(sx - 70), v.Y(sy + 112), kWhite, 0.6 * a);
+        L.add(v.X(sx + 50), v.Y(sy + 60), v.X(sx + 70), v.Y(sy + 112), kWhite, 0.6 * a);
+        L.add(v.X(sx - 84), v.Y(sy + 112), v.X(sx - 56), v.Y(sy + 112), kWhite, 0.6 * a);
+        L.add(v.X(sx + 56), v.Y(sy + 112), v.X(sx + 84), v.Y(sy + 112), kWhite, 0.6 * a);
+        // A slow scan line passes over it.
+        const double scan = sy - 120 + std::fmod(opt.time * 60.0, 240.0);
+        L.add(v.X(sx - 110), v.Y(scan), v.X(sx + 110), v.Y(scan), kCyan, 0.25 * a);
+    }
+    // Header.
+    const Game *g = app.game();
+    const long score = g ? g->score() : 0;
+    int rank = 1;
+    for (const auto &e : app.scores().entries())
+        if (e.score >= score) ++rank;
+    text_center(L, v, "NEW HIGH SCORE", cx, 70, 40, kYellow, a);
+    text_center(L, v, std::string(mode_name(app.mode())) + "   RANK " + score_text(rank) + "   " + score_text(score), cx, 132, 20, kGreen, a);
+    // The console.
+    const double ty = 560, by = kWorldH - 30;
+    L.add(v.X(cx - 330), v.Y(ty), v.X(cx + 330), v.Y(ty), kCyan, 0.8 * a);
+    L.add(v.X(cx - 330), v.Y(ty), v.X(cx - 430), v.Y(by), kCyan, 0.8 * a);
+    L.add(v.X(cx + 330), v.Y(ty), v.X(cx + 430), v.Y(by), kCyan, 0.8 * a);
+    L.add(v.X(cx - 430), v.Y(by), v.X(cx + 430), v.Y(by), kCyan, 0.8 * a);
+    L.add(v.X(cx - 310), v.Y(ty + 16), v.X(cx + 310), v.Y(ty + 16), kBlue, 0.4 * a);
+    for (int i = 0; i < 6; ++i) {
+        const double lx = cx - 300 + i * 24, ly = by - 26;
+        const bool on = (int(opt.time * 3.0) + i * 5) % 7 < 3;
+        L.add(v.X(lx), v.Y(ly), v.X(lx + 10), v.Y(ly), on ? kGreen : kBlue, (on ? 0.9 : 0.3) * a);
+        const double rx = cx + 180 + i * 22;
+        L.add(v.X(rx), v.Y(ly + 6), v.X(rx), v.Y(ly + 6 - 6 - 3 * ((i * 7 + int(opt.time * 2)) % 5)), kOrange, 0.7 * a);
+    }
+    text_center(L, v, "PILOT, SIGN THE LOG", cx, ty + 30, 14, kCyan, 0.85 * a);
+    const std::string &in = app.initials();
+    const double step = 120, x0 = cx - step;
+    for (int i = 0; i < 3; ++i) {
+        const double lx = x0 + i * step, ly = ty + 64;
+        const bool cur = i == app.entry_pos();
+        const int c = cur ? kYellow : kWhite;
+        // Slot box.
+        L.add(v.X(lx - 44), v.Y(ly - 8), v.X(lx + 44), v.Y(ly - 8), c, (cur ? 0.9 : 0.4) * a);
+        L.add(v.X(lx - 44), v.Y(ly + 110), v.X(lx + 44), v.Y(ly + 110), c, (cur ? 0.9 : 0.4) * a);
+        L.add(v.X(lx - 44), v.Y(ly - 8), v.X(lx - 44), v.Y(ly + 110), c, (cur ? 0.6 : 0.25) * a);
+        L.add(v.X(lx + 44), v.Y(ly - 8), v.X(lx + 44), v.Y(ly + 110), c, (cur ? 0.6 : 0.25) * a);
+        text_center(L, v, std::string(1, in[size_t(i)]), lx, ly + 10, 80, c, a);
+        if (cur) {
+            const double blink = opt.motion ? (std::fmod(opt.time, 0.6) < 0.4 ? 1.0 : 0.4) : 1.0;
+            // Up and down chevrons for the letter wheel.
+            L.add(v.X(lx - 12), v.Y(ly - 18), v.X(lx), v.Y(ly - 28), kYellow, blink * a);
+            L.add(v.X(lx), v.Y(ly - 28), v.X(lx + 12), v.Y(ly - 18), kYellow, blink * a);
+            L.add(v.X(lx - 12), v.Y(ly + 120), v.X(lx), v.Y(ly + 130), kYellow, blink * a);
+            L.add(v.X(lx), v.Y(ly + 130), v.X(lx + 12), v.Y(ly + 120), kYellow, blink * a);
+        }
+    }
+    text_center(L, v, "UP/DOWN LETTER   LEFT/RIGHT MOVE   FIRE NEXT", cx, 500, 13, kWhite, 0.65 * a);
+    L.flush(cr, v.unit, opt.glow);
+}
+
 void title(cairo_t *cr, int wpx, int hpx, const App &app, const DrawOptions &opt)
 {
     const View v = make_view(wpx, hpx, app.world_w(), kWorldH);
@@ -1407,10 +1852,15 @@ void title(cairo_t *cr, int wpx, int hpx, const App &app, const DrawOptions &opt
         y += 48;
     }
     gallery(L, v, std::max(60.0, v.w * 0.5 - 520), 380, opt.time, int(opt.time / 1.6) % 7);
+    if (app.menu_index() == 0) {
+        text_center(L, v, "< " + std::string(mode_name(app.mode())) + " >", v.w * 0.5, 410 + 48 * items.size() + 6, 13, kOrange, 0.85);
+        text_center(L, v, mode_blurb(app.mode()), v.w * 0.5, 410 + 48 * items.size() + 30, 11, kCyan, 0.7);
+    }
     // Right column: the best score and a ship showcase.
     const double rx = std::min(v.w - 60.0, v.w * 0.5 + 520);
     const auto &top = app.scores().entries();
     text_center(L, v, "BEST", rx - 70, 390, 15, kCyan);
+    text_center(L, v, mode_name(app.mode()), rx - 70, 364, 10, kOrange, 0.8);
     if (!top.empty()) {
         text_center(L, v, top.front().name, rx - 70, 418, 20, kYellow);
         text_center(L, v, score_text(top.front().score), rx - 70, 450, 20, kYellow);
@@ -1427,7 +1877,8 @@ void scores_screen(cairo_t *cr, int wpx, int hpx, const App &app, const DrawOpti
     const View v = make_view(wpx, hpx, app.world_w(), kWorldH);
     stars(cr, v, opt.time);
     Lines L;
-    text_center(L, v, "HIGH SCORES", v.w * 0.5, 80, 44, kYellow);
+    text_center(L, v, "HIGH SCORES", v.w * 0.5, 64, 44, kYellow);
+    text_center(L, v, mode_name(app.mode()), v.w * 0.5, 116, 14, kOrange, 0.9);
     const auto &e = app.scores().entries();
     const double cx = v.w * 0.5;
     double y = 190;
@@ -1554,32 +2005,14 @@ void overlay_text(cairo_t *cr, int wpx, int hpx, const App &app, const DrawOptio
     }
     case Screen::GameOver: {
         const double a = std::min(1.0, app.screen_time() * 2.0);
-        text_center(L, v, "GAME OVER", v.w * 0.5, 300, 64, kRed, a);
+        const char *head = g && g->won() ? "COURSE CLEAR" : (g && g->time_up() ? "TIME UP" : "GAME OVER");
+        text_center(L, v, head, v.w * 0.5, 300, 64, g && g->won() ? kGreen : kRed, a);
         if (g) {
             text_center(L, v, "FINAL SCORE " + score_text(g->score()), v.w * 0.5, 410, 22, kYellow, a);
             const int acc = g->shots() > 0 ? int(100.0 * double(g->hits()) / double(g->shots()) + 0.5) : 0;
             text_center(L, v, "WAVE " + score_text(g->wave()) + "    HIT RATE " + score_text(std::min(acc, 100)) + "%", v.w * 0.5, 450,
                         16, kCyan, a);
         }
-        break;
-    }
-    case Screen::Entry: {
-        text_center(L, v, "NEW HIGH SCORE", v.w * 0.5, 200, 48, kYellow);
-        if (g) text_center(L, v, score_text(g->score()), v.w * 0.5, 280, 30, kGreen);
-        text_center(L, v, "ENTER YOUR INITIALS", v.w * 0.5, 350, 18, kCyan);
-        const std::string &in = app.initials();
-        const double size = 70, step = 90;
-        const double x0 = v.w * 0.5 - step;
-        for (int i = 0; i < 3; ++i) {
-            const double cx = x0 + i * step;
-            const bool cur = i == app.entry_pos();
-            text_center(L, v, std::string(1, in[size_t(i)]), cx, 420, size, cur ? kYellow : kWhite);
-            if (cur && std::fmod(opt.time, 0.5) < 0.35) {
-                L.add(v.X(cx - 26), v.Y(510), v.X(cx + 26), v.Y(510), kYellow);
-                text_center(L, v, "^", cx, 528, 14, kYellow, 0.7);
-            }
-        }
-        text_center(L, v, "UP/DOWN LETTER   LEFT/RIGHT MOVE   FIRE NEXT", v.w * 0.5, 610, 14, kWhite, 0.7);
         break;
     }
     default:
@@ -1686,6 +2119,8 @@ void draw_app(cairo_t *cr, int wpx, int hpx, const App &app, const DrawOptions &
     case Screen::Scores: scores_screen(cr, wpx, hpx, app, opt); break;
     case Screen::Controls: controls_screen(cr, wpx, hpx, app, opt); break;
     case Screen::Options: options_screen(cr, wpx, hpx, app, opt); break;
+    case Screen::Story: story_screen(cr, wpx, hpx, app, opt, false); break;
+    case Screen::Ending: story_screen(cr, wpx, hpx, app, opt, true); break;
     case Screen::Demo:
         if (app.demo()) {
             draw_game(cr, wpx, hpx, *app.demo(), opt, true);
@@ -1696,8 +2131,12 @@ void draw_app(cairo_t *cr, int wpx, int hpx, const App &app, const DrawOptions &
     case Screen::Pause:
     case Screen::GameOver:
     case Screen::Entry:
+        if (app.screen() == Screen::Entry) {
+            entry_screen(cr, wpx, hpx, app, opt);
+            break;
+        }
         if (app.game()) draw_game(cr, wpx, hpx, *app.game(), opt, true);
-        if (app.screen() == Screen::Pause || app.screen() == Screen::Entry) dim(cr, wpx, hpx, 0.62);
+        if (app.screen() == Screen::Pause) dim(cr, wpx, hpx, 0.62);
         if (app.screen() == Screen::GameOver) dim(cr, wpx, hpx, std::min(0.5, app.screen_time() * 0.4));
         break;
     }

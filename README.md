@@ -46,6 +46,19 @@ Scoring extras, all built on the same verbs (turn, thrust, fire, shield):
 - **Cinematic hits**: big kills punch the camera in, a boss kill or losing
   your last ship drops into brief slow motion, and on your last ship the
   screen tints red (LAST SHIP). All of it follows the shake/flicker toggle.
+- **Modes**: left/right on PLAY picks **ENDLESS** (the classic run),
+  **SCORE ATTACK** (three minutes, plus 10 seconds per wave cleared; the
+  clock stops between waves), **GAUNTLET** (waves 1-10 and two motherships)
+  or **BOSS RUSH** (the first four motherships back to back). Each mode keeps
+  its own high-score table.
+- **Story**: a skippable vector intro plays before the first game of a
+  session (and in the attract loop). A run that wins its course or downs a
+  mothership ends with a short epilogue scaled to how far you got.
+- **Mission computer**: a faint instrument strip along the bottom shows the
+  sector and its five wave pips (the mothership pip is a hexagon), threat
+  pips, hostiles left and the mode's readout (hit rate, time left, course or
+  mothership count). The shield gauge is a lattice bar. A new high score is
+  signed on a console in front of the parked Kestrel.
 - **Gold crate**: from wave 3, 6% of crates (rising to 15%) are gold and gives an extra
   ship (or 1000 points at the ship cap). A fuse ring around a fresh ship
   shows how long the respawn protection lasts.

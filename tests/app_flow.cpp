@@ -29,8 +29,12 @@ TEST(title_menu_wraps_and_starts)
     app.tick(down);
     CHECK(app.title_items()[size_t(app.menu_index())] == TitleItem::Play);
     app.tick(press_confirm());
+    // The first game of a session opens with the story; fire skips it.
+    CHECK(app.screen() == Screen::Story);
+    app.tick(press_confirm());
     CHECK(app.screen() == Screen::Play);
     CHECK(app.game() != nullptr);
+    CHECK(app.story_seen());
 }
 
 TEST(sound_starts_off_and_toggles)

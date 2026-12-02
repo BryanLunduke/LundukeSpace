@@ -298,6 +298,9 @@ int run_ui_script(App &app, const std::function<void()> &frame)
     press(up);
     press(up);
     press(ok);  // PLAY
+    if (!expect(Screen::Story, "story intro")) return 1;
+    idle(90);
+    press(ok);  // skip the story
     if (!expect(Screen::Play, "play")) return 1;
     idle(60);
     Pad pause;
@@ -346,6 +349,24 @@ int run_ui_script(App &app, const std::function<void()> &frame)
     }
     press(ok);
     if (!expect(Screen::Title, "back to title")) return 1;
+    // Options and back; every play mode on the menu and back to Endless.
+    for (int i = 0; i < 3; ++i) press(down);
+    press(ok);
+    if (!expect(Screen::Options, "options")) return 1;
+    press(back);
+    if (!expect(Screen::Title, "title after options")) return 1;
+    for (int i = 0; i < 3; ++i) press(up);
+    Pad right;
+    right.right = true;
+    Pad left;
+    left.left = true;
+    for (int i = 0; i < kModeCount; ++i) press(right);
+    if (app.mode() != GameMode::Endless) {
+        std::cerr << "ui-test: mode cycle\n";
+        return 1;
+    }
+    press(right);
+    press(left);
     std::cout << "ui-test ok (" << ticks << " idle ticks, best " << app.scores().best() << ")\n";
     return 0;
 }

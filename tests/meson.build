@@ -1,6 +1,6 @@
 # Unit tests for the game rules and drawing, plus the built game's own
 # smoke and UI self-tests (the same modes the windows-smoke CI job runs).
-foreach t : ['wrap_collide', 'split_score', 'waves', 'highscores', 'vector_art', 'app_flow', 'render', 'synth', 'crt', 'retro', 'sectors', 'boss', 'look', 'audio']
+foreach t : ['wrap_collide', 'split_score', 'waves', 'highscores', 'vector_art', 'app_flow', 'render', 'synth', 'crt', 'retro', 'sectors', 'boss', 'look', 'audio', 'modes']
   # crt also links the pre-speed-up filter, kept as the reference for the pixel-diff tests.
   srcs = t == 'crt' ? [t + '.cpp', 'crt_reference.cpp'] : [t + '.cpp']
   exe = executable(t, srcs, dependencies: [lunduke_space_core_dep])

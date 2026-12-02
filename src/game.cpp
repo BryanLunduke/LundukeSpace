@@ -191,6 +191,68 @@ Game::Game(double world_w, double world_h, uint64_t seed)
     start_wave(1);
 }
 
+const char *mode_name(GameMode m)
+{
+    switch (m) {
+    case GameMode::Endless: return "ENDLESS";
+    case GameMode::ScoreAttack: return "SCORE ATTACK";
+    case GameMode::Gauntlet: return "GAUNTLET";
+    case GameMode::BossRush: return "BOSS RUSH";
+    }
+    return "ENDLESS";
+}
+
+const char *mode_id(GameMode m)
+{
+    switch (m) {
+    case GameMode::Endless: return "endless";
+    case GameMode::ScoreAttack: return "attack";
+    case GameMode::Gauntlet: return "gauntlet";
+    case GameMode::BossRush: return "bossrush";
+    }
+    return "endless";
+}
+
+const char *mode_blurb(GameMode m)
+{
+    switch (m) {
+    case GameMode::Endless: return "THE CLASSIC RUN: SECTOR AFTER SECTOR UNTIL THE LAST SHIP";
+    case GameMode::ScoreAttack: return "THREE MINUTES, PLUS 10 SECONDS FOR EVERY WAVE CLEARED";
+    case GameMode::Gauntlet: return "WAVES 1 TO 10 AND TWO MOTHERSHIPS: CLEAR THEM ALL";
+    case GameMode::BossRush: return "THE FIRST FOUR MOTHERSHIPS, BACK TO BACK";
+    }
+    return "";
+}
+
+GameMode parse_mode(const std::string &id)
+{
+    for (int i = 0; i < kModeCount; ++i)
+        if (id == mode_id(GameMode(i))) return GameMode(i);
+    return GameMode::Endless;
+}
+
+GameMode cycle_mode(GameMode m, int dir) { return GameMode(((int(m) + (dir < 0 ? -1 : 1)) % kModeCount + kModeCount) % kModeCount); }
+
+int mode_first_wave(GameMode m) { return m == GameMode::BossRush ? kWavesPerSector : 1; }
+
+int mode_next_wave(GameMode m, int wave) { return m == GameMode::BossRush ? wave + kWavesPerSector : wave + 1; }
+
+bool mode_final_wave(GameMode m, int wave)
+{
+    if (m == GameMode::Gauntlet) return wave >= kGauntletWaves;
+    if (m == GameMode::BossRush) return wave >= kWavesPerSector * kBossRushBosses;
+    return false;
+}
+
+void Game::begin(GameMode m)
+{
+    mode_ = m;
+    won_ = time_up_ = false;
+    bosses_down_ = waves_cleared_ = 0;
+    attack_left_ = m == GameMode::ScoreAttack ? kAttackTime : 0.0;
+    start_wave(mode_first_wave(m));
+}
+
 void Game::resize(double w, double h)
 {
     if (w <= 0 || h <= 0) return;
@@ -571,6 +633,7 @@ void Game::destroy_enemy(size_t index)
         // The mothership goes: a long, layered explosion, a big camera punch and slow motion.
         add_score(kind_points(Kind::Core, 1) * long(sector() - 1));
         emit(Event::BossDown, dead.pos, dead.vel);
+        ++bosses_down_;
         for (int i = 0; i < 4; ++i) rings_.push_back({dead.pos, -0.12 * i, 0.7 + 0.25 * i, dead.radius * (2.2 + 1.1 * i), i % 2 ? kYellow : kOrange});
         debris(dead.pos, dead.vel, kOrange, 14, dead.radius * 0.9);
         debris(dead.pos, dead.vel, kRed, 8, dead.radius * 0.7);
@@ -1021,6 +1084,12 @@ void Game::clear_wave()
         tally_.sector = sector_of(wave_);
         tally_.sector_bonus = sector_bonus(tally_.sector);
     }
+    ++waves_cleared_;
+    if (mode_ == GameMode::ScoreAttack) {
+        tally_.time_bonus = kAttackWaveTime;
+        attack_left_ += kAttackWaveTime;
+    }
+    if (mode_final_wave(mode_, wave_)) won_ = true;
     events_.push_back(Event::WaveClear);
     if (tally_.accuracy_bonus > 0 || tally_.sector_bonus > 0) events_.push_back(Event::Bonus);
     add_score(tally_.wave_bonus + tally_.accuracy_bonus + tally_.sector_bonus);
@@ -1043,6 +1112,16 @@ void Game::step(const Input &in)
     punch_t_ += kStep;
     phase_t_ += dt_;
     if (phase_ != Phase::GameOver) play_time_ += dt_;
+    if (mode_ == GameMode::ScoreAttack && phase_ != Phase::GameOver && phase_ != Phase::Rest && phase_ != Phase::Tunnel) {
+        // The clock stops for the rest beat and the jump.
+        attack_left_ = std::max(0.0, attack_left_ - dt_);
+        if (attack_left_ <= 0.0) {
+            time_up_ = true;
+            phase_ = Phase::GameOver;
+            phase_t_ = 0.0;
+            events_.push_back(Event::TimeUp);
+        }
+    }
     if (invuln_ > 0) invuln_ = std::max(0.0, invuln_ - dt_);
 
     update_ships(in);
@@ -1164,7 +1243,11 @@ void Game::step(const Input &in)
         break;
     case Phase::Rest:
         if (phase_t_ >= kRestTime) {
-            if (sector_end(wave_)) {
+            if (won_) {
+                // The course is done: the run ends here (the App shows the ending).
+                phase_ = Phase::GameOver;
+                phase_t_ = 0.0;
+            } else if (sector_end(wave_)) {
                 phase_ = Phase::Tunnel;
                 phase_t_ = 0.0;
                 tunnel_skipped_ = false;
@@ -1172,7 +1255,7 @@ void Game::step(const Input &in)
                 bullets_.clear();
                 events_.push_back(Event::TunnelStart);
             } else {
-                start_wave(wave_ + 1);
+                start_wave(mode_next_wave(mode_, wave_));
             }
         }
         break;
@@ -1180,7 +1263,7 @@ void Game::step(const Input &in)
         if (fire_edge && phase_t_ >= kTunnelSkipAfter) tunnel_skipped_ = true;
         if (phase_t_ >= kTunnelTime || tunnel_skipped_) {
             ship_.thrusting = false;
-            start_wave(wave_ + 1);
+            start_wave(mode_next_wave(mode_, wave_));
         }
         break;
     case Phase::GameOver:

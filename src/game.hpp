@@ -48,7 +48,25 @@ enum class Event {
     WarpIn,       // a reinforcement gate opens
     Charge,       // a mothership weapon starts charging
     RedAlert,     // down to the last ship
+    TimeUp,       // score attack: the clock ran out
 };
+
+// Ways to play. Endless is the classic run; the others are short, agreed
+// courses with their own high-score tables.
+enum class GameMode { Endless, ScoreAttack, Gauntlet, BossRush };
+constexpr int kModeCount = 4;
+const char *mode_name(GameMode m);   // "ENDLESS", "SCORE ATTACK", ...
+const char *mode_id(GameMode m);     // "endless", "attack", "gauntlet", "bossrush" (settings, files)
+const char *mode_blurb(GameMode m);  // one line for the menu
+GameMode parse_mode(const std::string &id);
+GameMode cycle_mode(GameMode m, int dir);
+constexpr double kAttackTime = 180.0;     // score attack: three minutes...
+constexpr double kAttackWaveTime = 10.0;  // ...plus ten seconds per wave cleared
+constexpr int kGauntletWaves = 10;        // gauntlet: waves 1-10, two motherships
+constexpr int kBossRushBosses = 4;        // boss rush: the first four motherships back to back
+int mode_first_wave(GameMode m);
+int mode_next_wave(GameMode m, int wave);
+bool mode_final_wave(GameMode m, int wave);  // clearing it wins the run
 
 struct Input {
     double turn = 0.0;  // -1 left .. +1 right
@@ -165,6 +183,7 @@ struct ClearTally {
     long wave_bonus = 0, accuracy_bonus = 0;
     int sector = 0;          // set when this clear finished a sector
     long sector_bonus = 0;
+    double time_bonus = 0;   // score attack seconds added
 };
 
 // An expanding shock ring drawn around a big explosion.
@@ -269,6 +288,14 @@ public:
 
     // Setup helpers (tests, the attract demo).
     void start_wave(int wave);
+    // Start a run in a mode (the constructor starts an Endless run at wave 1).
+    void begin(GameMode m);
+    GameMode mode() const { return mode_; }
+    double attack_left() const { return attack_left_; }  // score attack seconds left
+    bool won() const { return won_; }          // cleared the mode's final wave
+    bool time_up() const { return time_up_; }  // score attack ended on the clock
+    int bosses_down() const { return bosses_down_; }
+    int waves_cleared() const { return waves_cleared_; }
     void clear_enemies() { enemies_.clear(); reserve_.clear(); gates_.clear(); }  // and any reinforcements
     void add_enemy(const Enemy &e) { enemies_.push_back(e); }
     void add_bullet(const Bullet &b) { bullets_.push_back(b); }
@@ -388,6 +415,10 @@ private:
     std::vector<Popup> popups_;
     std::vector<Event> events_;
     std::vector<EventSource> event_src_;
+    GameMode mode_ = GameMode::Endless;
+    double attack_left_ = 0.0;
+    bool won_ = false, time_up_ = false;
+    int bosses_down_ = 0, waves_cleared_ = 0;
     void emit(Event e, Vec2 pos, Vec2 vel);
 
     struct Family {
