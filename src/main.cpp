@@ -136,6 +136,8 @@ RawPad read_pad(SDL_Gamepad *pad)
     r.ly = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY) / 32767.0;
     r.lt = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) / 32767.0;
     r.rt = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) / 32767.0;
+    r.rx = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX) / 32767.0;
+    r.ry = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY) / 32767.0;
     r.south = SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_SOUTH);
     r.east = SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_EAST);
     r.west = SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_WEST);
@@ -264,7 +266,7 @@ struct Controls {
         raw.reserve(pads.size());
         for (SDL_Gamepad *g : pads) raw.push_back(read_pad(g));
         const bool tapped = p.game.fire;
-        p.game = merge_pads(raw, kb);
+        p.game = merge_pads(raw, kb, app.steer_point());
         p.game.fire = p.game.fire || tapped;
         if (!raw.empty()) {
             // Stick as a menu D-pad with repeat; any push leaves the attract demo.

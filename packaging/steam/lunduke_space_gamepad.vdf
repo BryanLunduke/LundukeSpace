@@ -28,7 +28,7 @@
 		{
 			"Set_Default"		"Space"
 			"title"		"Lunduke Space"
-			"description"		"Matches the in-game controls. Left stick or D-pad rotate, R2 or RB thrust, A or X fire, B, L2 or LB shield, Menu pause."
+			"description"		"Matches the in-game controls. Left stick or D-pad rotate, R2 or RB thrust, A or X fire, B, L2 or LB shield, Menu pause. With STEERING: POINT in OPTIONS, either stick points the ship."
 		}
 	}
 	"actions"
@@ -148,7 +148,7 @@
 		"id"		"4"
 		"mode"		"joystick_move"
 		"name"		""
-		"description"		"Right stick: unused"
+		"description"		"Right stick: point-to-steer (OPTIONS > STEERING: POINT), else unused"
 		"inputs"
 		{
 			"click"

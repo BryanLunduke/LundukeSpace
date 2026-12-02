@@ -65,6 +65,10 @@ for f in sorted(os.listdir(steam)):
         if 'Lunduke Space' not in text:
             errors.append(f + ': title is not Lunduke Space')
         binds = list(find(tree, 'binding'))
+        if 'deck' in f and '"absolute_mouse"' in text:
+            errors.append(f + ': the right trackpad should act as the right stick (point-to-steer)')
+        if 'Right stick: unused' in text:
+            errors.append(f + ': right stick description is out of date')
         for want in ['xinput_button A', 'xinput_button B', 'TRIGGER_RIGHT', 'TRIGGER_LEFT', 'xinput_button START']:
             if not any(want in b for b in binds):
                 errors.append(f'{f}: no binding for {want}')

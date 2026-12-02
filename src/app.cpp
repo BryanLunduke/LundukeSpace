@@ -100,6 +100,8 @@ const char *App::item_label(TitleItem it, bool sound_on, DisplayMode display, bo
     case TitleItem::Sfx: return "EFFECTS VOLUME";
     case TitleItem::Back: return "BACK";
     case TitleItem::Fullscreen: return "FULLSCREEN";
+    case TitleItem::Threat: return "THREAT HUD";
+    case TitleItem::Steering: return "STEERING";
     }
     return "";
 }
@@ -107,8 +109,8 @@ const char *App::item_label(TitleItem it, bool sound_on, DisplayMode display, bo
 App::App(std::string data_dir, double aspect, bool show_quit) : dir_(std::move(data_dir)), world_w_(world_width_for(aspect))
 {
     items_ = {TitleItem::Play, TitleItem::Scores, TitleItem::Controls, TitleItem::Options};
-    options_ = {TitleItem::Display, TitleItem::Effects, TitleItem::Beam,       TitleItem::Sound,
-                TitleItem::Music,   TitleItem::Sfx,     TitleItem::Fullscreen, TitleItem::Back};
+    options_ = {TitleItem::Display, TitleItem::Effects, TitleItem::Beam,   TitleItem::Sound,      TitleItem::Music,
+                TitleItem::Sfx,     TitleItem::Threat,  TitleItem::Steering, TitleItem::Fullscreen, TitleItem::Back};
     if (show_quit) items_.push_back(TitleItem::Quit);
     // Endless starts with the default table; the short modes start empty.
     for (auto &t : scores_) t = HighScores();
@@ -133,6 +135,8 @@ void App::load_settings()
         else if (key == "display") display_ = parse_display(value);
         else if (key == "fx") fx_ = (value != "0" && value != "off" && value != "false");
         else if (key == "beam") beam_ = (value != "0" && value != "off" && value != "false");
+        else if (key == "threat") threat_ = (value != "0" && value != "off" && value != "false");
+        else if (key == "steer") steer_point_ = value == "point";
         else if (key == "mode") mode_ = parse_mode(value);
         else if (key == "music") music_vol_ = std::clamp(std::atoi(value.c_str()), 0, 10);
         else if (key == "sfx") sfx_vol_ = std::clamp(std::atoi(value.c_str()), 0, 10);
@@ -147,6 +151,8 @@ void App::save_settings() const
     f << "display " << display_id(display_) << "\n";
     f << "fx " << (fx_ ? 1 : 0) << "\n";
     f << "beam " << (beam_ ? 1 : 0) << "\n";
+    f << "threat " << (threat_ ? 1 : 0) << "\n";
+    f << "steer " << (steer_point_ ? "point" : "rotate") << "\n";
     f << "mode " << mode_id(mode_) << "\n";
     f << "music " << music_vol_ << "\n";
     f << "sfx " << sfx_vol_ << "\n";
@@ -205,6 +211,8 @@ std::string App::label(TitleItem it) const
         return std::string(it == TitleItem::Music ? "MUSIC: " : "EFFECTS: ") + (v == 0 ? std::string("OFF") : std::to_string(v));
     }
     if (it == TitleItem::Fullscreen) return fullscreen_ ? "FULLSCREEN: ON" : "FULLSCREEN: OFF";
+    if (it == TitleItem::Threat) return threat_ ? "THREAT HUD: ON" : "THREAT HUD: OFF";
+    if (it == TitleItem::Steering) return steer_point_ ? "STEERING: POINT" : "STEERING: ROTATE";
     return item_label(it, sound_, display_, fx_, beam_);
 }
 
@@ -215,6 +223,8 @@ void App::adjust_option(TitleItem it, int dir)
     case TitleItem::Display: cycle_display(dir < 0 ? -1 : 1); break;
     case TitleItem::Effects: toggle_motion_fx(); break;
     case TitleItem::Beam: toggle_beam(); break;
+    case TitleItem::Threat: toggle_threat_hud(); break;
+    case TitleItem::Steering: toggle_steering(); break;
     case TitleItem::Sound: toggle_sound(); break;
     case TitleItem::Music: set_music_volume(dir == 0 ? (music_vol_ + 1) % 11 : music_vol_ + dir); break;
     case TitleItem::Sfx: set_sfx_volume(dir == 0 ? (sfx_vol_ + 1) % 11 : sfx_vol_ + dir); break;
@@ -227,6 +237,18 @@ void App::adjust_option(TitleItem it, int dir)
 void App::toggle_beam()
 {
     beam_ = !beam_;
+    save_settings();
+}
+
+void App::toggle_threat_hud()
+{
+    threat_ = !threat_;
+    save_settings();
+}
+
+void App::toggle_steering()
+{
+    steer_point_ = !steer_point_;
     save_settings();
 }
 

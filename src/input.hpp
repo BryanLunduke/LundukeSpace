@@ -27,6 +27,7 @@ const char *button_label(PadKind k, PadButton b);
 // One gamepad's state for a logic step (axes -1..1, triggers 0..1).
 struct RawPad {
     double lx = 0, ly = 0, lt = 0, rt = 0;
+    double rx = 0, ry = 0;  // right stick (on the Deck, also the right trackpad: see packaging/steam)
     bool south = false, east = false, west = false, north = false;
     bool lb = false, rb = false;
     bool dup = false, ddown = false, dleft = false, dright = false;
@@ -47,7 +48,11 @@ int stick_menu_dir(double lx, double ly);
 
 // Held game input from every connected pad together (buttons OR'd, the
 // strongest stick wins) on top of the keyboard's.
-Input merge_pads(const std::vector<RawPad> &pads, Input keyboard);
+// point: OPTIONS > STEERING: POINT. Either stick (or the Deck's right trackpad)
+// then sets the heading to turn toward (Input::steer) and no longer thrusts.
+Input merge_pads(const std::vector<RawPad> &pads, Input keyboard, bool point = false);
+// The heading a stick points at (screen up is -pi/2), or NaN inside the deadzone.
+double stick_heading(double x, double y);
 // The strongest left stick of all pads (for menus).
 void strongest_stick(const std::vector<RawPad> &pads, double *lx, double *ly);
 
@@ -55,7 +60,7 @@ void strongest_stick(const std::vector<RawPad> &pads, double *lx, double *ly);
 struct ControlRow {
     std::string what, keys, pad;
 };
-std::vector<ControlRow> control_rows(PadKind k);
+std::vector<ControlRow> control_rows(PadKind k, bool point = false);
 
 // Fixed-step pacing for the frame loop. Each frame passes the real seconds
 // since the last one; advance() says how many logic steps to run. A gap

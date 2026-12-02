@@ -27,8 +27,13 @@ Each physical control sends the same Xbox control; the meaning comes from
 | Menu (Start) | Pause | Confirm |
 | Y | Cycle display (Vector / CRT Color TV / CRT B&W TV) | Cycle display |
 | View (Back) | | Back |
-| Deck right trackpad | Mouse pointer (unused) | |
+| Right stick, Deck right trackpad | Point-to-steer (with STEERING: POINT) | |
 | Deck left trackpad click | D-pad | D-pad |
+
+OPTIONS > STEERING picks the scheme. ROTATE (the default) is the table
+above. POINT turns the ship to face whichever stick is pushed (on the Deck the
+right trackpad acts as the right stick), at the same top turn speed; stick-up
+no longer thrusts, so thrust is R2, RB or D-pad up.
 
 `tests/steam_input_test.py` checks the files parse and that the manifest
 points at layouts that exist.
