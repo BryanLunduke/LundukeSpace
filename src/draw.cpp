@@ -17,6 +17,9 @@
 #include <map>
 #include <string>
 #include <vector>
+#if defined(__SSE2__)
+#include <emmintrin.h>
+#endif
 
 namespace space {
 
@@ -120,6 +123,7 @@ public:
     }
     // Boss arrival tilt (L8): the playfield plane tips back about a horizontal
     // axis through (cx, cy); everything added while it is set is projected.
+    void set_backdrop(bool on) { backdrop_ = on; }  // see stroke_set
     void set_tilt(double cx, double cy, double angle, double focal)
     {
         tilt_ = angle > 1e-4;
@@ -170,7 +174,7 @@ public:
             size_t i = 0;
             for (auto &cs : custom_) sets_.push_back({&singles_[i++], cs.c, cs.alpha});
         }
-        const bool beam = g_beam && !light_;
+        const bool beam = g_beam && !light_ && !backdrop_;
         if (beam) {
             for (const auto &st : sets_) queue_dots(*st.segs, st.c, st.alpha);
         }
@@ -201,14 +205,14 @@ public:
                         if (std::max(sg.y0, sg.y1) < lo || std::min(sg.y0, sg.y1) > hi) continue;
                         mine.push_back(sg);
                     }
-                    if (!mine.empty()) stroke_set(c, mine, st.c, st.alpha, unit, glow, light_);
+                    if (!mine.empty()) stroke_set(c, mine, st.c, st.alpha, unit, glow, light_, backdrop_);
                 }
                 cairo_destroy(c);
                 cairo_surface_destroy(bs);
             });
             cairo_surface_mark_dirty(s);
         } else {
-            for (const auto &st : sets_) stroke_set(cr, *st.segs, st.c, st.alpha, unit, glow, light_);
+            for (const auto &st : sets_) stroke_set(cr, *st.segs, st.c, st.alpha, unit, glow, light_, backdrop_);
         }
         buckets_.clear();
         custom_.clear();
@@ -297,10 +301,24 @@ private:
             cairo_line_to(cr, s.x1, s.y1);
         }
     }
-    static void stroke_set(cairo_t *cr, const std::vector<Seg2> &segs, Rgb c, double alpha, double unit, bool glow, bool light)
+    static void stroke_set(cairo_t *cr, const std::vector<Seg2> &segs, Rgb c, double alpha, double unit, bool glow, bool light,
+                           bool backdrop = false)
     {
         path(cr, segs);
         cairo_set_operator(cr, CAIRO_OPERATOR_ADD);
+        if (backdrop) {
+            // Faint set dressing: one thin stroke, square ends, no halo or
+            // dwell (round caps on hundreds of long faint lines cost the most).
+            cairo_set_line_cap(cr, CAIRO_LINE_CAP_BUTT);
+            cairo_set_line_join(cr, CAIRO_LINE_JOIN_BEVEL);
+            cairo_set_source_rgba(cr, c.r, c.g, c.b, alpha);
+            cairo_set_line_width(cr, unit * 1.1);
+            cairo_stroke(cr);
+            cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+            cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+            cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
+            return;
+        }
         if (glow) {
             // Halo: wide and faint. Antialiasing does not show on a blur this
             // soft, so the cheaper rasteriser is used for it.
@@ -348,6 +366,7 @@ private:
     std::vector<Custom> custom_;
     double gain_ = 1.0, jx_ = 0.0, jy_ = 0.0;
     bool light_ = false;
+    bool backdrop_ = false;
     bool tilt_ = false;
     double tcx_ = 0, tcy_ = 0, ts_ = 0, tc_ = 1, tf_ = 1;
 };
@@ -1324,12 +1343,13 @@ void boss_part(Lines &L, const View &v, const Game &g, const Enemy &e, double x,
 // ---- Round 3 -------------------------------------------------------------
 
 // L1 sector horizons: faint set dressing under the playfield, one per theme.
-// Capped at about a quarter of full brightness, never in the hostile red, and
-// held still with motion effects off. World units, drawn with the unshaken view.
-void horizon(Lines &H, const View &v, int theme, double t, bool motion)
+// Short segments only (at most ~250), under a quarter of full brightness,
+// never in the hostile red, and hidden with motion effects off (the caller
+// skips it). The floor rungs scroll with the ship's own travel (scroll, 0..1).
+// World units, drawn with the unshaken view.
+void horizon(Lines &H, const View &v, int theme, double t, double scroll)
 {
     const double W = v.w, Hh = v.h;
-    const double mt = motion ? t : 0.0;
     auto seg = [&](double x0, double y0, double x1, double y1, int c, double a) { H.add(v.X(x0), v.Y(y0), v.X(x1), v.Y(y1), c, a); };
     auto arc = [&](double cx, double cy, double rx, double ry, double a0, double a1, int n, int c, double a) {
         for (int i = 0; i < n; ++i) {
@@ -1338,41 +1358,48 @@ void horizon(Lines &H, const View &v, int theme, double t, bool motion)
         }
     };
     auto floor_grid = [&](int c, double hy) {
-        const double vx = W * 0.5;
-        for (int i = -14; i <= 14; ++i) seg(vx + i * W * 0.012, hy, vx + i * W * 0.11, Hh + 60, c, 0.13);
-        // Rungs come toward the player, spaced in depth.
-        const double scroll = std::fmod(mt * 0.35, 1.0);
-        for (int k = 0; k < 12; ++k) {
-            const double z = 1.0 + k - scroll;
-            const double y = hy + (Hh + 60 - hy) * (1.1 / z);
-            if (y > Hh + 60 || y <= hy + 1) continue;
-            seg(0, y, W, y, c, 0.05 + 0.12 * (y - hy) / (Hh - hy));
+        const double vx = W * 0.5, by = Hh + 40;
+        // Rays from the vanishing line, cut into dashes so no stroke spans the screen.
+        for (int i = -6; i <= 6; ++i) {
+            const double x0 = vx + i * W * 0.025, x1 = vx + i * W * 0.24;
+            for (int k = 0; k < 4; ++k) {
+                const double f0 = (k + 0.15) / 4.0, f1 = (k + 0.85) / 4.0;
+                seg(x0 + (x1 - x0) * f0, hy + (by - hy) * f0, x0 + (x1 - x0) * f1, hy + (by - hy) * f1, c, 0.12);
+            }
         }
-        seg(0, hy, W, hy, c, 0.22);
+        // Rungs come toward the player, spaced in depth, as dashed rows.
+        for (int k = 0; k < 7; ++k) {
+            const double z = 1.0 + k - scroll;
+            const double y = hy + (by - hy) * (1.1 / z);
+            if (y > by || y <= hy + 1) continue;
+            const double a = 0.05 + 0.13 * (y - hy) / (Hh - hy);
+            for (int d = 0; d < 12; ++d) seg(W * (d + 0.1) / 12.0, y, W * (d + 0.9) / 12.0, y, c, a);
+        }
+        for (int d = 0; d < 16; ++d) seg(W * (d + 0.05) / 16.0, hy, W * (d + 0.95) / 16.0, hy, c, 0.2);
     };
     switch (theme) {
-    case 0:  // THE VECTOR BELT: a perspective floor and a far rock belt on the horizon
-        floor_grid(kBlue, Hh * 0.66);
-        for (int i = 0; i < 26; ++i) {
-            const double x = std::fmod(i * 137.0 + mt * 6.0, W + 40) - 20, y = Hh * 0.66 - 6 - (i % 3) * 5;
+    case 0:  // THE VECTOR BELT: a perspective floor and a far rock belt on its edge
+        floor_grid(kBlue, Hh * 0.7);
+        for (int i = 0; i < 12; ++i) {
+            const double x = std::fmod(i * 251.0 + t * 6.0, W + 40) - 20, y = Hh * 0.7 - 8 - (i % 3) * 6;
             const double r = 3 + (i % 4);
             arc(x, y, r, r * 0.8, 0, 2 * kPi, 5, kBlue, 0.18);
         }
         break;
-    case 1: {  // THE CYAN DRIFT: a ringed gas giant
-        const double px = W * 0.22, py = Hh * 0.3, pr = 150;
-        arc(px, py, pr, pr, 0, 2 * kPi, 40, kCyan, 0.22);
-        for (int i = 1; i < 6; ++i) {
-            const double yy = -pr + 2 * pr * i / 6.0, rr = std::sqrt(pr * pr - yy * yy);
-            arc(px, py + yy, rr, 0.18 * rr, 0, kPi, 16, kCyan, 0.1);
+    case 1: {  // THE CYAN DRIFT: a ringed gas giant in the corner of the sky
+        const double px = W * 0.2, py = Hh * 0.28, pr = 130;
+        arc(px, py, pr, pr, 0, 2 * kPi, 24, kCyan, 0.22);
+        for (int i = 1; i < 4; ++i) {
+            const double yy = -pr + 2 * pr * i / 4.0, rr = std::sqrt(pr * pr - yy * yy);
+            arc(px, py + yy, rr, 0.18 * rr, 0, kPi, 8, kCyan, 0.1);
         }
-        for (int i = 0; i < 5; ++i) {
-            const double k = std::cos(kPi * (i + 0.5) / 5 + mt * 0.05);
-            arc(px, py, pr * k, pr, -kPi * 0.5, kPi * 0.5, 16, kCyan, 0.09);
+        for (int i = 0; i < 4; ++i) {
+            const double k = std::cos(kPi * (i + 0.5) / 4 + t * 0.05);
+            arc(px, py, pr * k, pr, -kPi * 0.5, kPi * 0.5, 8, kCyan, 0.09);
         }
-        for (int ring = 0; ring < 3; ++ring) {
-            const double rx = pr * (1.55 + 0.12 * ring), ry = rx * 0.22;
-            const int n = 48;
+        for (int ring = 0; ring < 2; ++ring) {
+            const double rx = pr * (1.55 + 0.16 * ring), ry = rx * 0.22;
+            const int n = 28;
             for (int i = 0; i < n; ++i) {
                 const double a = 2 * kPi * i / n, b = 2 * kPi * (i + 1) / n;
                 if (std::sin(a) < -0.05 && std::fabs(std::cos(a)) * rx < pr) continue;  // behind the planet
@@ -1383,67 +1410,69 @@ void horizon(Lines &H, const View &v, int theme, double t, bool motion)
         break;
     }
     case 2: {  // RUST NEBULA: the floor, a low scan-cut sun and a wire dune ridge
-        const double hy = Hh * 0.64;
+        const double hy = Hh * 0.68;
         floor_grid(kOrange, hy);
-        const double sx = W * 0.7, sr = 120;
-        for (int i = 0; i < 9; ++i) {
-            const double y = hy - 6 - i * sr / 9.0;
+        const double sx = W * 0.7, sr = 110;
+        for (int i = 0; i < 6; ++i) {
+            const double y = hy - 6 - i * sr / 6.0;
             const double hw = std::sqrt(std::max(0.0, sr * sr - (hy - 6 - y) * (hy - 6 - y)));
-            seg(sx - hw, y, sx + hw, y, kYellow, 0.16 - 0.01 * i);
+            seg(sx - hw, y, sx + hw, y, kYellow, 0.16 - 0.015 * i);
         }
-        arc(sx, hy - 6, sr, sr, kPi, 2 * kPi, 24, kOrange, 0.22);
+        arc(sx, hy - 6, sr, sr, kPi, 2 * kPi, 14, kOrange, 0.22);
         double px = 0, py = hy;
-        for (int i = 1; i <= 48; ++i) {
-            const double x = W * i / 48.0, y = hy - (18 + 14 * std::sin(i * 0.49) + 9 * std::sin(i * 1.5 + 1));
+        for (int i = 1; i <= 28; ++i) {
+            const double x = W * i / 28.0, y = hy - (16 + 12 * std::sin(i * 0.84) + 8 * std::sin(i * 2.6 + 1));
             seg(px, py, x, y, kOrange, 0.2);
             px = x;
             py = y;
         }
         break;
     }
-    case 3: {  // VIOLET DEEP: inside the rim of a vast, slowly turning geodesic sphere
-        const double px = W * 0.5, py = Hh * 1.25, pr = Hh * 0.95;
-        for (int i = 0; i < 14; ++i) {
-            const double k = std::cos(kPi * i / 14 + mt * 0.03);
-            arc(px, py, pr * k, pr, -kPi, 0, 24, kBlue, 0.08);
+    case 3: {  // VIOLET DEEP: the inside of a vast geodesic rim, slowly turning
+        const double cx = W * 0.5, cy = Hh * 1.9, r0 = Hh * 1.45, r1 = r0 - 46, r2 = r1 - 40;
+        const double rot = t * 0.01;
+        const int n = 30;
+        const double a0 = -kPi * 0.5 - 0.62, a1 = -kPi * 0.5 + 0.62;
+        for (int i = 0; i < n; ++i) {
+            const double p = a0 + (a1 - a0) * i / n + rot, q = a0 + (a1 - a0) * (i + 1) / n + rot, m = (p + q) * 0.5;
+            const double mq = q + (a1 - a0) / n * 0.5;
+            seg(cx + r0 * std::cos(p), cy + r0 * std::sin(p), cx + r0 * std::cos(q), cy + r0 * std::sin(q), kBlue, 0.24);
+            seg(cx + r1 * std::cos(m), cy + r1 * std::sin(m), cx + r1 * std::cos(mq), cy + r1 * std::sin(mq), kBlue, 0.14);
+            // The triangles between the rim and the inner ring.
+            seg(cx + r0 * std::cos(p), cy + r0 * std::sin(p), cx + r1 * std::cos(m), cy + r1 * std::sin(m), kBlue, 0.12);
+            seg(cx + r1 * std::cos(m), cy + r1 * std::sin(m), cx + r0 * std::cos(q), cy + r0 * std::sin(q), kBlue, 0.12);
+            if (i % 2 == 0) seg(cx + r1 * std::cos(m), cy + r1 * std::sin(m), cx + r2 * std::cos(mq), cy + r2 * std::sin(mq), kBlue, 0.07);
         }
-        for (int i = 1; i < 6; ++i) arc(px, py, pr * (1 - i * 0.07), pr * (1 - i * 0.07), kPi, 2 * kPi, 32, kBlue, 0.07);
-        arc(px, py, pr, pr, kPi, 2 * kPi, 48, kBlue, 0.25);
         break;
     }
-    case 4: {  // THE SCOPE: an oscilloscope graticule with a slow trace
+    case 4: {  // THE SCOPE: an oscilloscope graticule (crosses and axis ticks)
         const int nx = 10, ny = 8;
         const double gx = W / nx, gy = Hh / ny;
         for (int i = 1; i < nx; ++i) {
-            for (int j = 0; j < ny * 5; ++j) {
-                const double y = j * gy / 5.0;
-                seg(i * gx - 2, y, i * gx + 2, y, kGreen, i == nx / 2 ? 0.2 : 0.1);
+            for (int j = 1; j < ny; ++j) {
+                const double x = i * gx, y = j * gy;
+                seg(x - 6, y, x + 6, y, kGreen, 0.14);
+                seg(x, y - 6, x, y + 6, kGreen, 0.14);
             }
         }
-        for (int j = 1; j < ny; ++j) {
-            for (int i = 0; i < nx * 5; ++i) {
-                const double x = i * gx / 5.0;
-                seg(x, j * gy - 2, x, j * gy + 2, kGreen, j == ny / 2 ? 0.2 : 0.1);
-            }
+        for (int i = 0; i < nx * 5; ++i) {
+            const double x = i * gx / 5.0;
+            seg(x, Hh * 0.5 - 3, x, Hh * 0.5 + 3, kGreen, 0.18);
         }
-        double px = 0, py = 0;
-        for (int i = 0; i <= 80; ++i) {
-            const double a = 2 * kPi * i / 80;
-            const double x = W * 0.5 + W * 0.34 * std::sin(3 * a + mt * 0.2), y = Hh * 0.5 + Hh * 0.34 * std::sin(2 * a);
-            if (i > 0) seg(px, py, x, y, kGreen, 0.12);
-            px = x;
-            py = y;
+        for (int j = 0; j < ny * 5; ++j) {
+            const double y = j * gy / 5.0;
+            seg(W * 0.5 - 3, y, W * 0.5 + 3, y, kGreen, 0.18);
         }
         break;
     }
     default: {  // SOLAR GATE: a vast ring gate turning against a rayed sun
         const double gx = W * 0.72, gy = Hh * 0.36;
-        for (int i = 0; i < 24; ++i) {
-            const double a = 2 * kPi * i / 24 + mt * 0.02;
-            seg(gx + std::cos(a) * 80, gy + std::sin(a) * 80, gx + std::cos(a) * 140, gy + std::sin(a) * 140, kYellow, 0.08);
+        for (int i = 0; i < 20; ++i) {
+            const double a = 2 * kPi * i / 20 + t * 0.02;
+            seg(gx + std::cos(a) * 80, gy + std::sin(a) * 80, gx + std::cos(a) * 130, gy + std::sin(a) * 130, kYellow, 0.08);
         }
         for (int ring = 0; ring < 3; ++ring) {
-            const double r = 190 + ring * 28, rot = (ring % 2 ? -1 : 1) * mt * 0.04;
+            const double r = 190 + ring * 28, rot = (ring % 2 ? -1 : 1) * t * 0.04;
             const int n = 12;
             for (int i = 0; i < n; ++i) {
                 const double a = rot + 2 * kPi * i / n, b = rot + 2 * kPi * (i + 1) / n;
@@ -1666,7 +1695,12 @@ void twin_image(Lines &L, const View &v, const Game &g, double t)
         for (const auto &p : g.enemies()) {
             if (!p.alive || p.kind != Kind::Pod || p.detached) continue;
             const Vec2 d = torus_delta(c->pos, p.pos, g.world_w(), g.world_h());
-            model(L, v, enemy_model(Kind::Pod), 0, 0, std::atan2(-d.y, -d.x), p.radius, x + d.x, y + d.y, 0.28, int(kBlue));
+            // Pods in the reflection are plain hexagons (cheap, and clearly not targets).
+            const double px = x + d.x, py = y + d.y, rr = p.radius * 0.9, a0 = std::atan2(-d.y, -d.x);
+            for (int q = 0; q < 6; ++q) {
+                const double b0 = a0 + q * kPi / 3, b1 = b0 + kPi / 3;
+                L.add(v.X(px + std::cos(b0) * rr), v.Y(py + std::sin(b0) * rr), v.X(px + std::cos(b1) * rr), v.Y(py + std::sin(b1) * rr), kBlue, 0.3);
+            }
         }
         const double ch = attack_charge(*c);
         if (ch > 0.0 && g.twin_fires_next() && g.phase() == Phase::Playing) {
@@ -1682,7 +1716,7 @@ void twin_image(Lines &L, const View &v, const Game &g, double t)
     (void)off;
 }
 
-// L8: during a mothership's intro the playfield tips back and the ship's
+// L8: during a mothership's intro the playfield tips back and the mothership's
 // shape comes in from the distance to where it will appear. The tilt is a
 // camera move, so it stays flat with motion effects off (the arrival still shows).
 double boss_tilt(const Game &g, bool motion)
@@ -1693,7 +1727,8 @@ double boss_tilt(const Game &g, bool motion)
         x = std::clamp(x, 0.0, 1.0);
         return x * x * (3.0 - 2.0 * x);
     };
-    return ease((pt - 0.3) / 0.45) * (1.0 - ease((pt - (kIntroTime - 0.45)) / 0.45));
+    // 1.5 s in all (0.3 s to 1.8 s of the 2 s intro): tip back, hold, lie flat again.
+    return ease((pt - 0.3) / 0.4) * (1.0 - ease((pt - 1.4) / 0.4));
 }
 
 void boss_arrival(Lines &L, const View &v, const Game &g, double t)
@@ -1772,11 +1807,12 @@ void draw_game(cairo_t *cr, int wpx, int hpx, const Game &g, const DrawOptions &
         // Under the playfield: the sector horizon (fixed to the screen) and
         // the scorch marks (fixed to the world, so they tilt with it).
         Lines H;
-        H.set_light_glow(true);
-        horizon(H, v, sector_theme(g.sector()), opt.time, opt.motion);
+        H.set_backdrop(true);
+        // Hidden with motion effects off (reduced motion), as the rungs move.
+        if (opt.motion) horizon(H, v, sector_theme(g.sector()), opt.time, std::fmod(std::fmod(-g.ship().pos.y / (g.world_h() / 4.0), 1.0) + 1.0, 1.0));
         H.set_tilt(wpx * 0.5, hpx * 0.55, 0.5 * tilt, hpx * 1.6);
         scorches(H, vw, g);
-        H.flush(cr, v.unit, opt.glow);
+        H.flush(cr, v.unit, false);
     }
     L.set_tilt(wpx * 0.5, hpx * 0.55, 0.5 * tilt, hpx * 1.6);
     boss_arrival(L, vw, g, opt.time);
@@ -2576,6 +2612,20 @@ static void afterglow_blend(std::uint8_t *data, int stride, int w, int h, int k,
             std::uint64_t any = 0;
             for (int j = 0; j < 8; ++j) any |= (dv[j] | pv[j]) & kColourMask;
             if (!any) continue;
+#if defined(__SSE2__)
+            // Same arithmetic as the scalar loop, 16 bytes at a time (lit
+            // backdrops such as the sector horizons make most blocks busy).
+            const __m128i kv = _mm_set1_epi16(short(kk)), zero = _mm_setzero_si128();
+            for (int j = 0; j < 64; j += 16) {
+                const __m128i pv16 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(p + i + size_t(j)));
+                const __m128i dv16 = _mm_loadu_si128(reinterpret_cast<const __m128i *>(d + i + size_t(j)));
+                const __m128i lo = _mm_srli_epi16(_mm_mullo_epi16(_mm_unpacklo_epi8(pv16, zero), kv), 8);
+                const __m128i hi = _mm_srli_epi16(_mm_mullo_epi16(_mm_unpackhi_epi8(pv16, zero), kv), 8);
+                const __m128i m = _mm_max_epu8(dv16, _mm_packus_epi16(lo, hi));
+                _mm_storeu_si128(reinterpret_cast<__m128i *>(d + i + size_t(j)), m);
+                _mm_storeu_si128(reinterpret_cast<__m128i *>(p + i + size_t(j)), m);
+            }
+#else
             for (int j = 0; j < 64; ++j) {
                 const std::uint16_t decayed = std::uint16_t((std::uint16_t(p[i + size_t(j)]) * kk) >> 8);
                 const std::uint16_t c = d[i + size_t(j)];
@@ -2583,6 +2633,7 @@ static void afterglow_blend(std::uint8_t *data, int stride, int w, int h, int k,
                 d[i + size_t(j)] = m;
                 p[i + size_t(j)] = m;
             }
+#endif
         }
         for (; i < row; ++i) {
             const std::uint16_t decayed = std::uint16_t((std::uint16_t(p[i]) * kk) >> 8);
