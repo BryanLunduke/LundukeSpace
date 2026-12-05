@@ -42,5 +42,13 @@ const Model &lattice_model();  // icosahedron for the shield cage
 // Rotate (x, then y, then z), add a mild perspective, scale and move.
 void project(const Model &m, double rx, double ry, double rz, double scale, double cx, double cy,
              std::vector<Seg2> &out);
+// The same projection for the vertices only, into caller arrays of at least
+// `cap` entries; returns how many were written. Every model has at most
+// kMaxModelVerts vertices.
+inline constexpr int kMaxModelVerts = 64;
+int project_points(const Model &m, double rx, double ry, double rz, double scale, double cx, double cy, double *px, double *py, int cap);
+// The tumble a model is drawn with: flat shapes rock instead of turning edge-on
+// (the renderer and the hit shapes share this, so a hit is what is seen).
+void enemy_pose(const Enemy &e, double *rx, double *ry);
 
 }  // namespace space

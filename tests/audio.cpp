@@ -43,7 +43,7 @@ TEST(stereo_silence_when_idle_and_music_off_by_default)
 
 TEST(every_event_is_bounded_and_ends)
 {
-    for (int k = 0; k <= int(Event::TimeUp); ++k) {
+    for (int k = 0; k < kEventCount; ++k) {
         Synth s;
         s.trigger(Event(k));
         CHECK(s.active() > 0);

@@ -113,6 +113,7 @@ private:
     mutable std::mutex mu_;
     std::vector<Voice> voices_;
     std::vector<Voice> music_;
+    std::vector<float> mono_scratch_;  // render()'s stereo mix, reused
     double music_vol_ = 0.7, sfx_vol_ = 0.8;
     bool music_on_ = false;
     Mood mood_;

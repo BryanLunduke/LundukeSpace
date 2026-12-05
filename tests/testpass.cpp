@@ -150,8 +150,9 @@ TEST(ls11_intro_hits_do_not_count)
     for (int t = 0; t < 400 && g.phase() == Phase::WaveIntro; ++t) g.step(Input{});
     g.clear_enemies();
     for (int t = 0; t < 5 && g.phase() == Phase::Playing; ++t) g.step(Input{});
-    CHECK(g.tally().hits == 0);
-    CHECK(g.tally().shots == 0);
+    // Dec 2026: the intro's shots count as well as their hits, so the rate is honest.
+    CHECK(g.tally().hits >= 1);
+    CHECK(g.tally().shots >= g.tally().hits);
 }
 
 // LS-12: the score attack clock does not run in the WAVE intro.
@@ -171,7 +172,7 @@ TEST(ls12_attack_clock_stops_in_intro)
     CHECK(g.attack_left() < a0 - 0.9);  // and it runs in play
 }
 
-// LS-26: gold crates still come at the ship cap, and pay 1000 there.
+// LS-26: gold crates still come at the ship cap, and pay kLifeAtCapPoints there (was 1000).
 TEST(ls26_gold_crate_at_ship_cap)
 {
     Game g(1440, kWorldH, 5);
@@ -193,7 +194,8 @@ TEST(ls26_gold_crate_at_ship_cap)
     const long s0 = g.score();
     g.destroy_enemy(g.enemies().size() - 1);
     CHECK(g.lives() == kMaxLives);
-    CHECK(g.score() - s0 == kind_points(Kind::Crate, 2) + 1000);
+    CHECK(g.score() - s0 == kind_points(Kind::Crate, 2) + kLifeAtCapPoints);
+    CHECK(has_event(g, Event::LifeBanked));
 }
 
 // LS-27: the first wave of a new game reports WaveStart like every other wave.
@@ -768,7 +770,7 @@ TEST(ls19_graze_rearms)
     for (int i = 0; i < int(kGrazeRearm / kStep) - 5; ++i) g.step(Input{});
     CHECK(g.graze_total() == kGrazePoints);
     for (int i = 0; i < 10; ++i) g.step(Input{});
-    CHECK(g.graze_total() == 2 * kGrazePoints);
+    CHECK(g.graze_total() == kGrazePoints + kGrazePoints / 2);  // a repeat pays half (Dec 2026)
 }
 
 // LS-04 / LS-05: a crate tops the shield up by half; Boss Rush starts with

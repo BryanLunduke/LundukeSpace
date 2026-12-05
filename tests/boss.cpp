@@ -155,7 +155,8 @@ TEST(boss_down_pays_out_and_needs_the_core)
     const long before = g.score();
     g.destroy_enemy(size_t(index_of(g, Kind::Core)));
     CHECK(has_event(g, Event::BossDown));
-    CHECK(g.score() - before == kind_points(Kind::Core, 1) * 2);  // sector 2 pays double
+    // Sector 2: the core's points grow with the sector, plus the mothership bonus.
+    CHECK(g.score() - before == long(std::lround(kind_points(Kind::Core, 1) * (1.0 + kSectorPointsStep))) + kind_points(Kind::Core, 1));
     for (const auto &b : g.bullets()) CHECK(!b.hostile);
     g.step(Input{});
     CHECK(g.phase() == Phase::Rest);

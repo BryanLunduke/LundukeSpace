@@ -4,6 +4,8 @@
 
 #include "game.hpp"
 
+#include "hitshape.hpp"
+
 #include <algorithm>
 #include <cmath>
 
@@ -48,11 +50,16 @@ WavePlan wave_plan(int wave)
     p.spikers = w >= 3 ? std::min(4, 1 + (w - 3) / 3) : 0;
     p.hexes = w >= 4 ? std::min(3, 1 + (w - 4) / 3) : 0;
     p.gyros = w >= 5 ? std::min(3, 1 + (w - 5) / 4) : 0;
-    // One slow-firing Prism from wave 3, so the first boss is not the first shot fired (LS-05).
-    p.prisms = w >= 3 ? std::min(3, 1 + (w - 3) / 3) : 0;
+    // One slow-firing Prism from kFirstPrismWave, so the first boss is not the first shot fired
+    // and waves 2-4 climb instead of sitting flat.
+    p.prisms = w >= kFirstPrismWave ? std::min(3, 1 + (w - 3 > 0 ? (w - 3) / 3 : 0)) : 0;
     p.speed = std::min(2.0, 1.0 + 0.06 * (w - 1));
     p.prism_fire = std::max(1.2, 4.4 - 0.15 * (w - 3));  // was 4.0 - 0.2 (w - 6) (LS-04, LS-05)
     p.crate_chance = w >= 2 ? std::min(0.05, 0.012 + 0.004 * (w - 2)) : 0.0;
+    static_assert(sizeof(kSectorRamp) / sizeof(kSectorRamp[0]) == kWavesPerSector, "one ramp step per wave in a sector");
+    const double ramp = kSectorRamp[wave_in_sector(w) - 1];
+    p.speed = std::min(kMaxPlanSpeed, p.speed * ramp);
+    p.prism_fire = std::max(1.2, p.prism_fire / ramp);
     return p;
 }
 
@@ -131,9 +138,10 @@ bool pod_fires(int slot) { return ((slot % 3) + 3) % 3 != 2; }
 double pod_fire_gap(int sector)
 {
     const int s = std::max(1, sector);
-    if (s == 1) return 4.4;
-    if (s == 2) return 3.6;
-    return 3.2;  // the old rate from sector 3 on
+    const int n = boss_pods(s);
+    int firing = 0;
+    for (int i = 0; i < n; ++i) firing += pod_fires(i) ? 1 : 0;
+    return kPodFireGap[std::min(s, 3) - 1] * std::max(1.0, double(firing) / kPodFireFull);
 }
 double enemy_shot_speed(int sector) { return std::min(360.0, 300.0 + 6.0 * std::max(0, sector - 3)); }
 
@@ -156,7 +164,7 @@ int core_fan_shots(const Game &g, const Enemy &core)
 {
     if (g.pods_left() > 0) return 3;
     if (core.half != 0) return 3;  // each half of a split core fans 3
-    return std::min(7, 4 + g.sector());  // the first motherships fan 5 and 6, not 7 (LS-05)
+    return std::min(kCoreFanMax, g.sector() <= 1 ? kFirstCoreFan : 4 + g.sector());
 }
 
 double core_fan_spread(const Game &g, const Enemy &core)
@@ -190,7 +198,7 @@ int held_back(int wave)
 double life_crate_chance(int wave)
 {
     if (wave < 3) return 0.0;
-    return std::min(0.15, 0.06 + 0.01 * (wave - 3));
+    return std::min(kGoldCrateMax, kGoldCrateBase + kGoldCrateStep * (wave - 3));
 }
 
 int accuracy_percent(long shots, long hits)
@@ -303,9 +311,18 @@ void Game::resize(double w, double h)
     if (w <= 0 || h <= 0) return;
     const double sx = w / w_, sy = h / h_;
     auto fix = [&](Vec2 &p) { p = wrap_point({p.x * sx, p.y * sy}, w, h); };
+    // The poses the renderer blends from move with everything else, so the
+    // first frame after a resize draws no jump.
     fix(ship_.pos);
-    for (auto &e : enemies_) fix(e.pos);
-    for (auto &b : bullets_) fix(b.pos);
+    fix(ship_.prev_pos);
+    for (auto &e : enemies_) {
+        fix(e.pos);
+        fix(e.prev_pos);
+    }
+    for (auto &b : bullets_) {
+        fix(b.pos);
+        fix(b.prev_pos);
+    }
     for (auto &s : shards_) fix(s.pos);
     for (auto &d : debris_) fix(d.pos);
     for (auto &s : sparks_) fix(s.pos);
@@ -326,6 +343,14 @@ void Game::place_ship_at_center()
 {
     ship_ = Ship{};
     ship_.pos = {w_ * 0.5, h_ * 0.5};
+}
+
+// Lurking: a hunter Dart warps in through a gate, away from the ship.
+void Game::spawn_hunter()
+{
+    if (boss_active() || gates_.size() >= 2) return;
+    reserve_.push_back(make_enemy(Kind::Dart, 1, {0, 0}, {0, 0}));
+    open_gate();
 }
 
 void Game::start_wave(int wave)
@@ -349,6 +374,8 @@ void Game::start_wave(int wave)
             new_kinds_.push_back(r.k);
         }
     }
+    lurk_t_ = 0.0;
+    hunter_t_ = 0.0;
     // Reported at the end of the step that runs next (or this one), so a wave started
     // before the first step (a new game) is heard like every later one.
     wave_start_pending_ = true;
@@ -549,11 +576,16 @@ void Game::spawn_boss()
     core.timer = 3.2;
     enemies_.push_back(core);
     const int n = boss_pods(s);
-    for (int i = 0; i < n; ++i) {
+    int firing = 0;
+    for (int i = 0; i < n; ++i) firing += pod_fires(i) ? 1 : 0;
+    const double gap = pod_fire_gap(s);
+    for (int i = 0, k = 0; i < n; ++i) {
         Enemy pod = make_enemy(Kind::Pod, 1, at, core.vel);
         pod.hp = pod_hp(s);
         pod.slot = i;
-        pod.timer = 2.0 + 0.55 * i;
+        // The firing pods share one rhythm, spread evenly across the gap, so
+        // they fire one after another, never as a crossfire from the whole ring.
+        pod.timer = kPodFirstShot + (pod_fires(i) ? gap * k++ / std::max(1, firing) : 0.0);
         pod.pos = wrap_point(at + from_angle(core.rz + 2 * kPi * i / n) * kPodOrbit, w_, h_);
         enemies_.push_back(pod);
     }
@@ -605,10 +637,11 @@ void Game::update_boss(Enemy &core)
     core.timer -= dt_;
     const bool twin = core.half == 0 && twin_active();
     if (before >= kCoreTelegraph && core.timer < kCoreTelegraph) {
-        const Vec2 d = torus_delta(core.pos, ship_.pos, w_, h_);
+        // Enemies aim across the screen, never across the wrap (their shots do not wrap).
+        const Vec2 d = ship_.pos - core.pos;
         core.aim = std::atan2(d.y, d.x);
         if (twin) {
-            const Vec2 dt = torus_delta(twin_pos(), ship_.pos, w_, h_);
+            const Vec2 dt = ship_.pos - twin_pos();
             twin_aim_ = std::atan2(dt.y, dt.x);
         }
         emit(Event::Charge, core.pos, core.vel);
@@ -623,7 +656,7 @@ void Game::update_boss(Enemy &core)
             ++twin_volley_;
         }
         emit(Event::EnemyShot, core.pos, core.vel);
-        double gap = (exposed ? 2.1 : 3.6) * (sector() == 1 ? 1.35 : sector() == 2 ? 1.2 : 1.0);  // and fire slower
+        double gap = (exposed ? kCoreExposedGap : kCoreShieldedGap) * kCoreSectorSlow[std::min(sector(), 3) - 1];
         if (core.half != 0) gap *= 1.5;  // each half fires less often than the whole core did
         core.timer = gap;
     }
@@ -638,6 +671,7 @@ void Game::core_volley(Enemy &core, Vec2 from, double aim, int shots, double spr
         b.vel = from_angle(a) * speed;
         b.life = 2.6;
         b.hostile = true;
+        b.launch = kLaunchTime;
         bullets_.push_back(b);
     }
 }
@@ -664,8 +698,9 @@ Vec2 Game::twin_pos() const
 
 // The mothership's signature move: signalled for kTraitTelegraph, then done.
 // Runs once per step, after every enemy has moved (it may add a core half).
-void Game::update_trait(Enemy &core)
+void Game::update_trait(size_t core_index)
 {
+    Enemy &core = enemies_[core_index];
     const BossTrait tr = trait();
     if (tr == BossTrait::Reverse) {
         // Signalled: the ring slows to a stop. Then it spins back the other way, fast, easing to its normal rate.
@@ -683,12 +718,9 @@ void Game::update_trait(Enemy &core)
         if (trait_tele_ <= 0.0) {
             trait_tele_ = 0.0;
             split_pending_ = false;
-            for (size_t i = 0; i < enemies_.size(); ++i) {
-                if (&enemies_[i] == &core) {
-                    split_core(i);
-                    break;
-                }
-            }
+            // split_core() adds the second half, which can move the vector:
+            // `core` is not used after this.
+            split_core(core_index);
         }
         return;
     }
@@ -868,15 +900,36 @@ int Game::enemies_left() const
 void Game::add_score(long points)
 {
     if (points <= 0) return;
-    score_ += points;
+    score_ = std::min(kMaxScore, score_ + std::min(points, kMaxScore));
+    long banked = 0;
     while (score_ >= next_extra_) {
+        ++extras_earned_;
+        next_extra_ = extras_earned_ < 3 ? kExtraLifeFirst[extras_earned_] : next_extra_ + kExtraLifeEvery;
+        if (mode_ == GameMode::Gauntlet && !kGauntletScoreLives) continue;
         if (lives_ < kMaxLives) {
             ++lives_;
             events_.push_back(Event::ExtraLife);
+        } else {
+            // Every slot is full: the ship is paid as points, and says so.
+            banked += kLifeAtCapPoints;
+            events_.push_back(Event::LifeBanked);
+            popup(ship_.pos + Vec2{0, -40}, PopupKind::Life, kLifeAtCapPoints);
         }
-        ++extras_earned_;
-        next_extra_ = extras_earned_ < 3 ? kExtraLifeFirst[extras_earned_] : next_extra_ + kExtraLifeEvery;
     }
+    if (banked > 0) score_ = std::min(kMaxScore, score_ + banked);  // never crosses another threshold within one award
+}
+
+void Game::bank_life(Vec2 at, long points)
+{
+    events_.push_back(Event::LifeBanked);
+    popup(at, PopupKind::Life, points);
+    add_score(points);
+}
+
+long Game::kill_points(const Enemy &e) const
+{
+    const double k = 1.0 + kSectorPointsStep * (sector() - 1);
+    return long(std::lround(kind_points(e.kind, e.size) * k));
 }
 
 void Game::burst(Vec2 at, Vec2 vel, int color, int count, double size, double speed)
@@ -899,8 +952,9 @@ void Game::destroy_enemy(size_t index)
     if (index >= enemies_.size() || !enemies_[index].alive) return;
     Enemy dead = enemies_[index];
     enemies_[index].alive = false;
-    ++hits_;
-    add_score(kind_points(dead.kind, dead.size));
+    // (The hit rate counts shots that land, in update_bullets(); a ram or a crate caught is not a hit.)
+    if (dead.kind != Kind::Crate) lurk_t_ = 0.0;
+    add_score(dead.kind == Kind::Crate ? kind_points(dead.kind, dead.size) : kill_points(dead));
     const bool large = dead.radius >= 30;
     emit(large ? Event::HitLarge : Event::HitSmall, dead.pos, dead.vel);
     if (dead.kind == Kind::Crate) {
@@ -910,10 +964,10 @@ void Game::destroy_enemy(size_t index)
             if (lives_ < kMaxLives) {
                 ++lives_;
                 events_.push_back(Event::ExtraLife);
+                popup(dead.pos, PopupKind::Life, 0);
             } else {
-                add_score(1000);
+                bank_life(dead.pos, kLifeAtCapPoints);
             }
-            popup(dead.pos, PopupKind::Life, 0);
         } else {
             popup(dead.pos, PopupKind::Crate, kind_points(Kind::Crate, 1));
         }
@@ -1083,13 +1137,72 @@ bool Game::center_clear() const
     return true;
 }
 
-void Game::fire()
+// How much room a spot has: the distance to the nearest enemy outline or
+// hostile shot (where that shot will be in half a second, too).
+double Game::spot_clearance(Vec2 p) const
+{
+    double best = 1e18;
+    for (const auto &e : enemies_) {
+        if (!e.alive || e.kind == Kind::Crate) continue;
+        best = std::min(best, torus_distance(p, e.pos, w_, h_) - shape_bound(e));
+        // Where it drifts in the next second, too.
+        best = std::min(best, torus_distance(p, wrap_point(e.pos + e.vel * 1.0, w_, h_), w_, h_) - shape_bound(e));
+    }
+    for (const auto &b : bullets_) {
+        if (!b.hostile) continue;
+        best = std::min(best, torus_distance(p, b.pos, w_, h_));
+        best = std::min(best, torus_distance(p, b.pos + b.vel * 0.5, w_, h_));
+    }
+    for (const auto &gt : gates_) best = std::min(best, torus_distance(p, gt.pos, w_, h_) - kind_radius(gt.kind, gt.size) * 1.3);
+    return best;
+}
+
+// The clearest spot on the field: the centre if it is clear, else the best of
+// a grid, scored by room (and a little by closeness to the centre).
+Vec2 Game::safest_spot() const
+{
+    const Vec2 c{w_ * 0.5, h_ * 0.5};
+    Vec2 best = c;
+    double best_room = spot_clearance(c);
+    if (best_room >= kSafeRadius) return c;
+    for (int gy = 0; gy < 7; ++gy) {
+        for (int gx = 0; gx < 11; ++gx) {
+            const Vec2 p{w_ * (0.1 + 0.8 * gx / 10.0), h_ * (0.12 + 0.76 * gy / 6.0)};
+            const double room = spot_clearance(p) - 0.04 * torus_distance(p, c, w_, h_);
+            if (room > best_room) {
+                best_room = room;
+                best = p;
+            }
+        }
+    }
+    return best;
+}
+
+// The ship's outline overlaps an enemy (or an enemy shot sits on it).
+bool Game::ship_overlapping() const
+{
+    if (!ship_.alive) return false;
+    for (const auto &e : enemies_) {
+        if (!e.alive || e.kind == Kind::Crate) continue;
+        const Vec2 d = torus_delta(ship_.pos, e.pos, w_, h_);
+        if (length(d) > shape_bound(e) + kShipDrawScale * 1.3 + kGrazeClear) continue;
+        if (ship_enemy_gap(ship_.angle, e, d) <= kGrazeClear) return true;
+    }
+    for (const auto &b : bullets_) {
+        if (!b.hostile) continue;
+        const Vec2 d = torus_delta(ship_.pos, b.pos, w_, h_);
+        if (length(d) < kShipDrawScale * 1.3 + 8.0 && ship_point_distance(ship_.angle, d) <= kShotGrazeClear) return true;
+    }
+    return false;
+}
+
+bool Game::try_fire()
 {
     int mine = 0;
     for (const auto &b : bullets_) {
-        if (!b.hostile) ++mine;
+        if (!b.hostile && b.life > 0) ++mine;
     }
-    if (mine >= kMaxPlayerBullets) return;
+    if (mine >= kMaxPlayerBullets) return false;
     const Vec2 dir = from_angle(ship_.angle);
     Bullet b;
     b.pos = wrap_point(ship_.pos + dir * (kShipRadius + 4), w_, h_);
@@ -1097,8 +1210,10 @@ void Game::fire()
     b.life = kBulletLife;
     bullets_.push_back(b);
     ++shots_;
-    if (phase_ == Phase::Playing) ++wave_shots_;
+    // Shots fired in the wave's intro count too: the hits they land in play do.
+    if (phase_ == Phase::Playing || phase_ == Phase::WaveIntro) ++wave_shots_;
     events_.push_back(Event::PlayerShot);
+    return true;
 }
 
 void Game::update_ships(const Input &in)
@@ -1125,6 +1240,7 @@ void Game::update_ships(const Input &in)
     }
     if (!can_fly) {
         fire_held_ = in.fire;
+        fire_buffer_ = 0.0;
         ship_.thrusting = false;
         ship_.plume = 0.0;
         ship_.flare = 0.0;
@@ -1136,10 +1252,14 @@ void Game::update_ships(const Input &in)
         turn = clamp(angle_diff(ship_.angle, in.steer) * kSteerGain, -1.0, 1.0);
     }
     const double drag = std::exp(-kDrag * dt_);
+    // A fresh press fires once the short press gap has passed; a held button
+    // repeats at kAutoFire. A press made with every shot out waits up to
+    // kFireBuffer for one to land instead of being lost.
+    const bool press = in.fire && !fire_held_;
+    if (press) fire_buffer_ = kFireBuffer;
     bool want_fire = false;
-    if (in.fire && (!fire_held_ ? ship_.fire_cool <= kAutoFire - kFireGap : ship_.fire_cool <= 0.0)) {
-        want_fire = true;
-    }
+    if (fire_buffer_ > 0.0 && ship_.fire_cool <= kAutoFire - kFireGap) want_fire = true;
+    else if (in.fire && fire_held_ && ship_.fire_cool <= 0.0) want_fire = true;
     fire_held_ = in.fire;
 
     ship_.angle += turn * kTurnRate * dt_;
@@ -1154,9 +1274,14 @@ void Game::update_ships(const Input &in)
     ship_.flare = std::max(0.0, ship_.flare - dt_);
     ship_.fire_cool = std::max(0.0, ship_.fire_cool - dt_);
     if (want_fire) {
-        fire();
-        ship_.fire_cool = kAutoFire;
+        if (try_fire()) {
+            ship_.fire_cool = kAutoFire;
+            fire_buffer_ = 0.0;
+        } else if (press) {
+            events_.push_back(Event::DryFire);  // a soft click: every shot is out
+        }
     }
+    fire_buffer_ = std::max(0.0, fire_buffer_ - dt_);
 }
 
 void Game::update_enemies()
@@ -1217,22 +1342,24 @@ void Game::update_enemies()
             if (e.kind == Kind::Pod && (!pod_fires(e.slot) || phase_ != Phase::Playing)) break;
             e.timer -= dt_;
             if (e.timer < kTelegraph && std::isnan(e.aim) && target(e.pos, &tp)) {
-                // Lock the aim when the telegraph starts, so what it shows is where it shoots.
-                const Vec2 d = torus_delta(e.pos, tp, w_, h_);
+                // Lock the aim when the telegraph starts, so what it shows is where it shoots
+                // (across the screen: enemy shots do not wrap).
+                const Vec2 d = tp - e.pos;
                 e.aim = std::atan2(d.y, d.x);
             }
             if (e.timer <= 0.0) {
-                e.timer = e.kind == Kind::Pod ? pod_fire_gap(sector()) + 0.4 * (e.slot % 2) : plan_.prism_fire;
+                e.timer = e.kind == Kind::Pod ? pod_fire_gap(sector()) : plan_.prism_fire;
                 if (phase_ == Phase::Playing && target(e.pos, &tp)) {
                     if (std::isnan(e.aim)) {
-                        const Vec2 d = torus_delta(e.pos, tp, w_, h_);
+                        const Vec2 d = tp - e.pos;
                         e.aim = std::atan2(d.y, d.x);
                     }
                     const double a = e.aim + rng_.range(-0.12, 0.12) * (e.kind == Kind::Prism ? 1.0 : 0.4);
                     Bullet b;
                     b.pos = e.pos + from_angle(a) * (e.radius + 4);
                     // Early prisms fire slower shots (B1): they were 42% of a new player's losses.
-                    const double slow = e.kind == Kind::Prism && sector() <= 2 ? kEarlyPrismShot : 1.0;
+                    double slow = e.kind == Kind::Prism && sector() <= 2 ? kEarlyPrismShot : 1.0;
+                    if (e.kind == Kind::Pod) slow = sector() <= 4 ? kPodShotSpeed[sector() - 1] : 1.0;
                     b.vel = from_angle(a) * (enemy_shot_speed(sector()) * slow);
                     b.life = 2.2;
                     b.hostile = true;
@@ -1259,9 +1386,9 @@ void Game::update_enemies()
         e.graze_wait = std::max(0.0, e.graze_wait - dt_);
     }
     // The signature move runs once, on the first live core.
-    for (auto &e : enemies_) {
-        if (e.alive && e.kind == Kind::Core) {
-            update_trait(e);
+    for (size_t i = 0; i < enemies_.size(); ++i) {
+        if (enemies_[i].alive && enemies_[i].kind == Kind::Core) {
+            update_trait(i);
             break;
         }
     }
@@ -1279,20 +1406,45 @@ void Game::update_enemies()
 void Game::update_bullets()
 {
     for (auto &b : bullets_) {
-        const Vec2 step = b.vel * dt_;
+        double pace = 1.0;
+        if (b.launch > 0.0) {
+            pace = kLaunchSpeed + (1.0 - kLaunchSpeed) * (1.0 - b.launch / kLaunchTime);
+            b.launch = std::max(0.0, b.launch - dt_);
+        }
+        const Vec2 step = b.vel * (dt_ * pace);
         const Vec2 from = b.pos;
-        b.pos = wrap_point(b.pos + step, w_, h_);
         b.life -= dt_;
+        if (b.hostile) {
+            // Enemy shots do not wrap: one that leaves the screen is gone, so
+            // nothing can come back in from the far edge unseen.
+            const Vec2 to = b.pos + step;
+            if (to.x < 0.0 || to.x >= w_ || to.y < 0.0 || to.y >= h_) {
+                b.pos = to;
+                b.life = 0;
+                continue;
+            }
+            b.pos = to;
+        } else {
+            b.pos = wrap_point(b.pos + step, w_, h_);
+        }
         if (b.life <= 0) continue;
         if (!b.hostile) {
             for (size_t i = 0; i < enemies_.size(); ++i) {
                 const Enemy &e = enemies_[i];
                 if (!e.alive) continue;
-                if (swept_hit(from, step, e.pos, e.radius, w_, h_)) {
+                // A quick circle test, then the drawn outline: a shot hits what it is seen to hit.
+                if (!swept_hit(from, step, e.pos, shape_bound(e) + kShotReach, w_, h_)) continue;
+                const Vec2 a = torus_delta(e.pos, from, w_, h_);
+                if (shaped_kind(e.kind) ? enemy_segment_distance(e, a, a + step) > kShotReach : !swept_hit(from, step, e.pos, e.radius, w_, h_)) continue;
+                {
                     b.life = 0;
                     const bool glance = e.kind == Kind::Core && pods_left() > 0;
-                    // Only a shot that does damage, fired in play, counts for the hit rate.
-                    if (!glance && phase_ == Phase::Playing) ++wave_hits_;
+                    // Every shot that does damage counts for the hit rate (a part
+                    // that takes several hits too); rams and crates flown into do not.
+                    if (!glance) {
+                        ++hits_;
+                        if (phase_ == Phase::Playing || phase_ == Phase::WaveIntro) ++wave_hits_;
+                    }
                     if (glance) {
                         // The core is shielded until every pod is gone.
                         spark(b.pos, kCyan, 6, 16);
@@ -1307,8 +1459,12 @@ void Game::update_bullets()
                 }
             }
         } else if ((phase_ == Phase::Playing || phase_ == Phase::WaveIntro) && ship_.alive) {
-            const double r = shield_on_ ? kShieldRadius : kShipRadius * 0.8;
-            if (swept_hit(from, step, ship_.pos, r, w_, h_)) {
+            // The shield is a circle; the open ship is its drawn arrowhead.
+            const Vec2 a = torus_delta(ship_.pos, from, w_, h_);
+            const bool hit = shield_on_ ? swept_hit(from, step, ship_.pos, kShieldRadius, w_, h_)
+                                        : (swept_hit(from, step, ship_.pos, kShipDrawScale * 1.3 + kHostileShotReach, w_, h_) &&
+                                           ship_segment_distance(ship_.angle, a, a + step) <= kHostileShotReach);
+            if (hit) {
                 b.life = 0;
                 if (shield_on_) {
                     events_.push_back(Event::ShieldBump);
@@ -1320,8 +1476,10 @@ void Game::update_bullets()
                     lose_ship();
                 }
             } else if (phase_ == Phase::Playing && !shield_on_ && invuln_ <= 0 && !b.grazed) {
-                const double d = torus_distance(b.pos, ship_.pos, w_, h_);
-                if (d < kShipRadius * 0.8 + kGrazeBand) {
+                // A shot that passes visibly clear of the ship, but close, pays.
+                const Vec2 d = torus_delta(ship_.pos, b.pos, w_, h_);
+                const double gap = length(d) < kShipDrawScale * 1.3 + kGrazeBand ? ship_point_distance(ship_.angle, d) : 1e9;
+                if (gap > kShotGrazeClear && gap < kShotGrazeClear + kGrazeBand) {
                     b.grazed = true;
                     graze_total_ += kGrazePoints;
                     add_score(kGrazePoints);
@@ -1339,23 +1497,26 @@ void Game::sweep_bullets()
     bullets_.erase(std::remove_if(bullets_.begin(), bullets_.end(), [](const Bullet &b) { return b.life <= 0; }), bullets_.end());
 }
 
-// A close pass at an enemy, without touching it, pays a small bonus once.
+// A close pass at an enemy, visibly clear of it, pays a bonus. The same enemy
+// pays half as much each time again (after kGrazeRearm), at most kGrazeRepeats
+// times; the mothership's parts pay once; nothing pays while lurking.
 void Game::graze()
 {
-    if (phase_ != Phase::Playing || !ship_.alive || shield_on_ || invuln_ > 0) return;
+    if (phase_ != Phase::Playing || !ship_.alive || shield_on_ || invuln_ > 0 || lurking()) return;
     for (auto &e : enemies_) {
-        if (!e.alive || e.grazed || e.graze_wait > 0) continue;
+        if (!e.alive || e.grazed || e.graze_wait > 0 || e.grazes >= kGrazeRepeats) continue;
         if (e.kind == Kind::Crate || e.kind == Kind::Shard || e.kind == Kind::Dart) continue;  // pickups and hunters
-        const double touch = kShipRadius * 0.85 + e.radius * 0.85;
-        const double d = torus_distance(ship_.pos, e.pos, w_, h_);
-        if (d > touch && d < touch + kGrazeBand) {
-            // Drifting enemies pay again later; the mothership's parts only once, so
-            // circling a boss is not a graze farm.
+        const Vec2 d = torus_delta(ship_.pos, e.pos, w_, h_);
+        if (length(d) > shape_bound(e) + kShipDrawScale * 1.3 + kGrazeClear + kGrazeBand) continue;
+        const double gap = ship_enemy_gap(ship_.angle, e, d);
+        if (gap > kGrazeClear && gap < kGrazeClear + kGrazeBand) {
             if (e.kind == Kind::Core || e.kind == Kind::Pod) e.grazed = true;
             else e.graze_wait = kGrazeRearm;
-            graze_total_ += kGrazePoints;
-            add_score(kGrazePoints);
-            popup(ship_.pos + Vec2{0, -28}, PopupKind::Graze, kGrazePoints);
+            const long pay = long(kGrazePoints) >> e.grazes;
+            ++e.grazes;
+            graze_total_ += pay;
+            add_score(pay);
+            popup(ship_.pos + Vec2{0, -28}, PopupKind::Graze, pay);
             events_.push_back(Event::Graze);
         }
     }
@@ -1368,8 +1529,22 @@ void Game::collide()
     for (size_t i = 0; i < enemies_.size(); ++i) {
         Enemy &e = enemies_[i];
         if (!e.alive) continue;
+        const Vec2 rel = torus_delta(ship_.pos, e.pos, w_, h_);
+        // Crates are caught by a generous circle; the shield is a circle; the open
+        // ship meets enemies outline to outline (as drawn). The round
+        // mothership parts keep their circles.
+        bool touch = false;
+        if (e.kind == Kind::Crate) {
+            touch = circles_touch(ship_.pos, shield_on_ ? kShieldRadius : kShipRadius * 0.85, e.pos, e.radius * 0.85, w_, h_);
+        } else if (shield_on_) {
+            touch = length(rel) < shape_bound(e) + kShieldRadius && enemy_point_distance(e, rel * -1.0) < kShieldRadius;
+        } else if (e.kind == Kind::Core || e.kind == Kind::Pod) {
+            touch = length(rel) < e.radius + kShipDrawScale * 1.3 && ship_point_distance(ship_.angle, rel) < e.radius * 0.85;
+        } else {
+            touch = length(rel) < shape_bound(e) + kShipDrawScale * 1.3 && ship_enemy_gap(ship_.angle, e, rel) <= 0.0;
+        }
+        if (!touch) continue;
         const double r = shield_on_ ? kShieldRadius : kShipRadius * 0.85;
-        if (!circles_touch(ship_.pos, r, e.pos, e.radius * 0.85, w_, h_)) continue;
         if (e.kind == Kind::Crate) {
             destroy_enemy(i);
             continue;
@@ -1400,7 +1575,12 @@ void Game::collide()
             n = n * (1.0 / len);
             const double closing = dot(e.vel - ship_.vel, n);
             if (closing < 0) e.vel = e.vel - n * (2.0 * closing);
-            e.pos = wrap_point(ship_.pos + n * (r + e.radius * 0.85 + 1.0), w_, h_);
+            // Pushed out until its outline clears the shield.
+            for (int k = 0; k < 6; ++k) {
+                const double gap = enemy_point_distance(e, torus_delta(e.pos, ship_.pos, w_, h_));
+                if (gap >= kShieldRadius + 1.0) break;
+                e.pos = wrap_point(e.pos + n * (kShieldRadius + 1.5 - gap), w_, h_);
+            }
             shield_ = std::max(0.0, shield_ - 0.08);
             events_.push_back(Event::ShieldBump);
             shield_hit_a_ = std::atan2(n.y, n.x);
@@ -1462,8 +1642,15 @@ Vec2 pose_between(Vec2 prev, Vec2 pos, double back, double w, double h)
 Game Game::interpolated(double alpha) const
 {
     Game g = *this;
+    interpolate_into(g, alpha);
+    return g;
+}
+
+void Game::interpolate_into(Game &g, double alpha) const
+{
+    if (&g != this) g = *this;  // copy-assignment keeps g's vector capacity
     const double back = 1.0 - std::clamp(alpha, 0.0, 1.0);
-    if (back <= 0.0) return g;
+    if (back <= 0.0) return;
     const double t = back * dt_;
     if (g.ship_.has_prev) {
         g.ship_.pos = pose_between(ship_.prev_pos, ship_.pos, back, w_, h_);
@@ -1485,7 +1672,6 @@ Game Game::interpolated(double alpha) const
         s.pos = wrap_point(s.pos - s.vel * t, w_, h_);
         s.angle -= s.spin * t;
     }
-    return g;
 }
 
 void Game::step(const Input &in)
@@ -1522,7 +1708,28 @@ void Game::step(const Input &in)
             events_.push_back(Event::TimeUp);
         }
     }
-    if (invuln_ > 0) invuln_ = std::max(0.0, invuln_ - dt_);
+    if (invuln_ > 0) {
+        // Protection does not run out while the ship still overlaps something
+        // (a crowded respawn): it holds on, up to kInvulnHoldMax longer.
+        double next = invuln_ - dt_;
+        if (next <= 0.0 && invuln_hold_ < kInvulnHoldMax && ship_overlapping()) {
+            invuln_hold_ += dt_;
+            next = dt_;
+        }
+        invuln_ = std::max(0.0, next);
+    }
+    if (phase_ == Phase::Playing && ship_.alive) {
+        lurk_t_ += dt_;
+        if (lurking()) {
+            hunter_t_ -= dt_;
+            if (hunter_t_ <= 0.0) {
+                spawn_hunter();
+                hunter_t_ = kLurkHunterEvery;
+            }
+        } else {
+            hunter_t_ = 0.0;
+        }
+    }
 
     update_ships(in);
     update_enemies();
@@ -1575,6 +1782,13 @@ void Game::step(const Input &in)
     for (auto &gt : gates_) gt.t += dt_;
     for (size_t i = 0; i < gates_.size();) {
         if (gates_[i].t < kGateTime) {
+            ++i;
+            continue;
+        }
+        // Nothing warps in on top of the ship: the gate stays open (up to a
+        // second longer) while the ship is in the way.
+        if (ship_.alive && gates_[i].t < kGateTime + 1.0 &&
+            torus_distance(gates_[i].pos, ship_.pos, w_, h_) < kind_radius(gates_[i].kind, gates_[i].size) * 1.4 + 70.0) {
             ++i;
             continue;
         }
@@ -1638,7 +1852,7 @@ void Game::switch_phase()
         }
         if (enemies_left() == 0) {
             clear_wave();
-        } else if (plan_.crate_chance > 0) {
+        } else if (plan_.crate_chance > 0 && !lurking()) {
             bool crate = false;
             for (const auto &e : enemies_) crate = crate || e.kind == Kind::Crate;
             if (!crate && rng_.unit() < plan_.crate_chance * dt_) spawn_crate();
@@ -1651,9 +1865,18 @@ void Game::switch_phase()
         }
         break;
     case Phase::Respawn:
-        if (center_clear() || phase_t_ > 4.0) {
+        // The centre once it is clear; after kRespawnWait, the clearest spot on
+        // the field, with extra protection if even that is crowded.
+        if (center_clear() || phase_t_ > kRespawnWait) {
+            const bool centre = center_clear();
+            const Vec2 at = centre ? Vec2{w_ * 0.5, h_ * 0.5} : safest_spot();
+            const bool crowded = !centre && spot_clearance(at) < kSafeRadius;
             place_ship_at_center();
-            invuln_ = kRespawnInvuln;
+            ship_.pos = at;
+            ship_.prev_pos = at;
+            invuln_ = kRespawnInvuln + (crowded ? kRespawnCrowdedInvuln : 0.0);
+            invuln_hold_ = 0.0;
+            lurk_t_ = 0.0;
             phase_ = Phase::Playing;
             phase_t_ = 0.0;
             if (enemies_left() == 0) clear_wave();
@@ -1761,7 +1984,7 @@ Input autopilot(const Game &g, double t)
     if (!in.shield && g.shield() > 0.1) {
         for (const auto &b : g.bullets()) {
             if (!b.hostile) continue;
-            const Vec2 rel = torus_delta(me.pos, b.pos, w, h);
+            const Vec2 rel = b.pos - me.pos;  // enemy shots do not wrap
             const double dist = length(rel);
             const double closing = -dot(rel, b.vel - me.vel) / std::max(1.0, dist);
             if (dist < 90.0 || (closing > 0.0 && dist / closing < 0.3)) {
@@ -1780,7 +2003,7 @@ std::vector<Threat> incoming_threats(const Game &g, double horizon, double miss)
     if (!me.alive) return out;
     for (const auto &b : g.bullets()) {
         if (!b.hostile) continue;
-        const Vec2 rel = torus_delta(me.pos, b.pos, g.world_w(), g.world_h());
+        const Vec2 rel = b.pos - me.pos;  // enemy shots do not wrap
         const Vec2 rv = b.vel - me.vel;
         const double vv = dot(rv, rv);
         if (vv < 1.0) continue;
