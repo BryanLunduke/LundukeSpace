@@ -61,13 +61,17 @@ std::string HighScores::serialize() const
     return o.str();
 }
 
-HighScores HighScores::parse(const std::string &text)
+HighScores HighScores::parse(const std::string &text, bool *ok)
 {
     HighScores h;
+    if (ok) *ok = false;
     std::istringstream in(text);
     std::string line;
     if (!std::getline(in, line) || line.rfind("LUNDUKE-SPACE-SCORES", 0) != 0) return h;
+    int lines = 0;
     while (std::getline(in, line)) {
+        if (line.find_first_not_of(" \t\r") == std::string::npos) continue;
+        ++lines;
         std::istringstream ls(line);
         ScoreEntry e;
         std::string name;
@@ -79,6 +83,8 @@ HighScores HighScores::parse(const std::string &text)
     }
     std::stable_sort(h.e_.begin(), h.e_.end(), [](const ScoreEntry &a, const ScoreEntry &b) { return a.score > b.score; });
     if (h.e_.size() > kSize) h.e_.resize(kSize);
+    // A good header with no good line after lines that were there is damage, not an empty table.
+    if (ok) *ok = !(lines > 0 && h.e_.empty());
     return h;
 }
 
@@ -86,12 +92,29 @@ bool HighScores::load(const std::string &path)
 {
     // Paths are UTF-8; u8path keeps a non-ASCII profile folder working on
     // Windows even where the UTF-8 code page manifest is ignored.
-    std::ifstream f(std::filesystem::u8path(path), std::ios::binary);
-    if (!f) return false;
-    std::ostringstream ss;
-    ss << f.rdbuf();
-    if (ss.str().size() > 65536) return false;
-    *this = parse(ss.str());
+    namespace fs = std::filesystem;
+    const fs::path p = fs::u8path(path);
+    std::error_code ec;
+    const auto size = fs::file_size(p, ec);
+    if (ec) return false;  // no file (or not a readable one): keep what we have
+    bool ok = false;
+    HighScores h;
+    if (size <= kMaxFileBytes) {
+        // Read at most the cap, so a file that grows under us cannot run away.
+        std::ifstream f(p, std::ios::binary);
+        if (!f) return false;
+        std::string text(size_t(size), '\0');
+        f.read(&text[0], std::streamsize(size));
+        text.resize(size_t(f.gcount()));
+        h = parse(text, &ok);
+    }
+    if (!ok) {
+        // Damaged (cut off, garbage, far too big): set it aside as <name>.bad so
+        // nothing is lost, and keep the table we already have (the defaults).
+        fs::rename(p, fs::u8path(path + ".bad"), ec);
+        return false;
+    }
+    *this = h;
     return true;
 }
 

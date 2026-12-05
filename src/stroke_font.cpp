@@ -75,6 +75,8 @@ const Def kDefs[] = {
     {'%', "0 6,4 0|0 0,1 0,1 1,0 1,0 0|3 5,4 5,4 6,3 6,3 5"},
     {'#', "1 0,1 6|3 0,3 6|0 2,4 2|0 4,4 4"},
     {'^', "0 2,2 0,4 2"},
+    // Ampersand (for "CRT B&W TV"): the square top loop, the crossing leg and the tail.
+    {'&', "4 6,1 2,1 0,3 0,3 2,0 4,0 6,2 6,4 4"},
 };
 
 std::vector<FontStroke> parse(const char *spec)

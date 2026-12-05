@@ -139,7 +139,7 @@ std::vector<ControlRow> control_rows(PadKind k, bool point)
         {"PAUSE", "ESC / P", b(PadButton::Start)},
         {"SOUND", "M", "IN OPTIONS"},
         {"DISPLAY", "C (IN MENUS)", b(PadButton::North) + " (IN MENUS)"},
-        {"SHAKE/FLICKER", "F", "IN OPTIONS"},
+        {"SHAKE/FLICKER", "F (IN MENUS)", "IN OPTIONS"},
         {"FULLSCREEN", "F11", "IN OPTIONS"},
     };
 }
@@ -152,8 +152,20 @@ int FramePacer::advance(double dt)
         // Coming back from a suspend or a long stall: no burst of unseen play.
         acc_ = 0.0;
         stalled_ = true;
+        locked_ = false;
+        seen_ = 0;
         return 0;
     }
+    avg_ = seen_ == 0 ? dt : avg_ + (dt - avg_) * 0.1;
+    ++seen_;
+    const double whole = std::round(avg_ / kStep);
+    const bool steady = seen_ >= 8 && whole >= 1.0 && whole <= 4.0 && std::fabs(avg_ - whole * kStep) < kLockTolerance;
+    if (steady && std::fabs(dt - whole * kStep) < kLockHitch) {
+        locked_ = true;
+        acc_ = 0.0;
+        return int(whole);
+    }
+    locked_ = false;
     acc_ += dt;
     int n = 0;
     while (acc_ >= kStep && n < kMaxStepsPerFrame) {

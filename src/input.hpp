@@ -39,7 +39,7 @@ inline constexpr double kStickDeadzone = 0.25;
 // Stick-up thrust needs a firm push inside a cone around straight up, so a
 // diagonal turn does not also thrust.
 inline constexpr double kStickThrust = 0.6;
-inline constexpr double kStickThrustCone = 0.5235987755982988;  // 30 degrees
+inline constexpr double kStickThrustCone = 0.7853981633974483;  // 45 degrees (was 30: thrusting halved the turn)
 inline constexpr double kTriggerOn = 0.35;
 double stick_turn(double lx, double ly);
 bool stick_thrust(double lx, double ly);
@@ -70,15 +70,28 @@ std::vector<ControlRow> control_rows(PadKind k, bool point = false);
 // between the last two steps.
 inline constexpr double kStallGap = 0.25;
 inline constexpr int kMaxStepsPerFrame = 8;
+//
+// Vsync lock: on a display that refreshes at (or very near) 60 Hz, or 30, the
+// frames come a whole number of steps apart. Once the average frame time sits
+// within kLockTolerance of that, each frame runs exactly that many steps
+// (snapped: no 0/1/2-step stutter from timer noise) and locked() is true, so
+// the caller draws the newest step as is (no blend, no added frame of lag).
+// A frame far off (a hitch) drops the lock and the accumulator takes over.
+inline constexpr double kLockTolerance = 0.00025;  // seconds, on the average frame time
+inline constexpr double kLockHitch = 0.002;        // seconds, on a single frame
 class FramePacer {
 public:
     int advance(double dt);
     bool stalled() const { return stalled_; }
-    double alpha() const { return acc_ / kStep; }
+    bool locked() const { return locked_; }
+    double alpha() const { return locked_ ? 1.0 : acc_ / kStep; }
 
 private:
     double acc_ = 0.0;
+    double avg_ = 0.0;  // smoothed frame time
+    int seen_ = 0;
     bool stalled_ = false;
+    bool locked_ = false;
 };
 
 }  // namespace space

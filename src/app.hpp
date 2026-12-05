@@ -46,6 +46,9 @@ int story_panel_at(bool ending, double t, double *local = nullptr);
 
 enum class TitleItem { Play, Scores, Controls, Display, Effects, Sound, Beam, Quit, Options, Music, Sfx, Back, Fullscreen, Threat, Steering };
 
+// The hold after RESUME before play goes on, seconds.
+inline constexpr double kResumeGrace = 0.6;
+
 // Pause menu rows.
 enum class PauseItem { Resume, Restart, Options, Quit };
 inline constexpr int kPauseItems = 4;
@@ -101,7 +104,16 @@ public:
     // The pad whose names the prompts use (the last one pressed).
     PadKind pad_kind() const { return pad_kind_; }
     void set_pad_kind(PadKind k) { pad_kind_ = k; }
-    void set_fullscreen_state(bool on) { fullscreen_ = on; }
+    // main.cpp reports the window's state every frame; a change the player
+    // makes is saved and comes back next launch (fullscreen_pref()).
+    void set_fullscreen_state(bool on);
+    // The saved choice, if there is one (else the platform default is used).
+    bool has_fullscreen_pref() const { return has_fullscreen_pref_; }
+    bool fullscreen_pref() const { return fullscreen_pref_; }
+    // Seconds left of the hold after RESUME (the field is frozen; "READY" shows).
+    double resume_hold() const { return resume_t_; }
+    // The settings file's text (for tests).
+    std::string settings_text() const;
     bool take_fullscreen_request()
     {
         const bool r = fullscreen_req_;
@@ -143,7 +155,8 @@ public:
 private:
     void go(Screen s);
     void finish_game();
-    void save_settings() const;
+    bool save_settings() const;
+    void resume();
     void load_settings();
 
     std::string dir_;
@@ -161,6 +174,8 @@ private:
     bool ending_shown_ = false;
     bool game_advanced_ = false;
     bool fullscreen_ = false, fullscreen_req_ = false;
+    bool fullscreen_pref_ = false, has_fullscreen_pref_ = false, fullscreen_known_ = false;
+    double resume_t_ = 0.0;
     Screen options_return_ = Screen::Title;
     PadKind pad_kind_ = PadKind::Generic;
     enum class AfterEntry { Scores, Restart };
