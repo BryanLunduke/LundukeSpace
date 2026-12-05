@@ -4,6 +4,7 @@
 
 #include "models.hpp"
 
+#include <algorithm>
 #include <cmath>
 
 namespace space {
@@ -287,13 +288,13 @@ const Model &ship_model(ShipModel which)
     return k;
 }
 
-void project(const Model &m, double rx, double ry, double rz, double scale, double cx, double cy, std::vector<Seg2> &out)
+int project_points(const Model &m, double rx, double ry, double rz, double scale, double cx, double cy, double *px, double *py, int cap)
 {
     const double cxr = std::cos(rx), sxr = std::sin(rx), cyr = std::cos(ry), syr = std::sin(ry), czr = std::cos(rz),
                  szr = std::sin(rz);
-    std::vector<double> px(m.verts.size()), py(m.verts.size());
-    for (size_t i = 0; i < m.verts.size(); ++i) {
-        V3 v = m.verts[i];
+    const int n = std::min(cap, int(m.verts.size()));
+    for (int i = 0; i < n; ++i) {
+        V3 v = m.verts[size_t(i)];
         // x axis
         double y = v.y * cxr - v.z * sxr, z = v.y * sxr + v.z * cxr;
         v.y = y;
@@ -310,7 +311,47 @@ void project(const Model &m, double rx, double ry, double rz, double scale, doub
         px[i] = cx + x * scale * persp;
         py[i] = cy + y * scale * persp;
     }
-    for (const auto &e : m.edges) out.push_back({px[size_t(e.a)], py[size_t(e.a)], px[size_t(e.b)], py[size_t(e.b)], e.color});
+    return n;
+}
+
+void project(const Model &m, double rx, double ry, double rz, double scale, double cx, double cy, std::vector<Seg2> &out)
+{
+    // Every model is small; the points live on the stack (no allocation per call).
+    double px[kMaxModelVerts], py[kMaxModelVerts];
+    const int n = project_points(m, rx, ry, rz, scale, cx, cy, px, py, kMaxModelVerts);
+    for (const auto &e : m.edges) {
+        if (e.a >= n || e.b >= n) continue;
+        out.push_back({px[e.a], py[e.a], px[e.b], py[e.b], e.color});
+    }
+}
+
+void enemy_pose(const Enemy &e, double *rx, double *ry)
+{
+    double x = e.rx, y = e.ry;
+    switch (e.kind) {
+    case Kind::Hex:
+    case Kind::Spiker:
+    case Kind::Shard:
+    case Kind::Gyro:
+    case Kind::Dart:
+        x = std::sin(e.rx) * 0.5;
+        y = std::sin(e.ry) * 0.5;
+        break;
+    case Kind::Frame:
+        x = std::sin(e.rx);
+        y = std::sin(e.ry);
+        break;
+    case Kind::Core:
+        x = std::sin(e.rx) * 0.35;
+        y = std::sin(e.ry) * 0.35;
+        break;
+    case Kind::Pod:
+        x = y = 0.0;
+        break;
+    default: break;
+    }
+    *rx = x;
+    *ry = y;
 }
 
 }  // namespace space

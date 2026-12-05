@@ -3,6 +3,7 @@ lunduke_space_core = static_library(
   'lunduke-space-core',
   'game.cpp',
   'models.cpp',
+  'hitshape.cpp',
   'stroke_font.cpp',
   'highscores.cpp',
   'synth.cpp',

@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -21,6 +22,18 @@ constexpr double kScoresAttract = 8.0;
 constexpr double kDemoTime = 25.0;
 const char kLetters[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 constexpr int kLetterCount = 36;
+
+// A whole number 0..10 from a settings value; anything else keeps `fallback`.
+int volume_value(const std::string &v, int fallback)
+{
+    errno = 0;
+    char *end = nullptr;
+    const long n = std::strtol(v.c_str(), &end, 10);
+    if (errno != 0 || end == v.c_str() || *end != '\0') return fallback;
+    return int(std::clamp(n, 0L, 10L));
+}
+
+bool truthy(const std::string &v) { return v != "0" && v != "off" && v != "false"; }
 
 int letter_index(char c)
 {
@@ -131,22 +144,25 @@ void App::load_settings()
     std::ifstream f(std::filesystem::u8path(dir_ + "/settings.txt"));  // UTF-8 path, see HighScores::load
     std::string key, value;
     while (f >> key >> value) {
-        if (key == "sound") sound_ = (value != "0" && value != "off" && value != "false");
+        if (key == "sound") sound_ = truthy(value);
         else if (key == "display") display_ = parse_display(value);
-        else if (key == "fx") fx_ = (value != "0" && value != "off" && value != "false");
-        else if (key == "beam") beam_ = (value != "0" && value != "off" && value != "false");
-        else if (key == "threat") threat_ = (value != "0" && value != "off" && value != "false");
+        else if (key == "fx") fx_ = truthy(value);
+        else if (key == "beam") beam_ = truthy(value);
+        else if (key == "threat") threat_ = truthy(value);
         else if (key == "steer") steer_point_ = value == "point";
         else if (key == "mode") mode_ = parse_mode(value);
-        else if (key == "music") music_vol_ = std::clamp(std::atoi(value.c_str()), 0, 10);
-        else if (key == "sfx") sfx_vol_ = std::clamp(std::atoi(value.c_str()), 0, 10);
+        else if (key == "music") music_vol_ = volume_value(value, music_vol_);
+        else if (key == "sfx") sfx_vol_ = volume_value(value, sfx_vol_);
+        else if (key == "fullscreen") {
+            fullscreen_pref_ = truthy(value);
+            has_fullscreen_pref_ = true;
+        }
     }
 }
 
-void App::save_settings() const
+std::string App::settings_text() const
 {
-    if (dir_.empty()) return;
-    std::ofstream f(std::filesystem::u8path(dir_ + "/settings.txt"), std::ios::trunc);
+    std::ostringstream f;
     f << "sound " << (sound_ ? 1 : 0) << "\n";
     f << "display " << display_id(display_) << "\n";
     f << "fx " << (fx_ ? 1 : 0) << "\n";
@@ -156,6 +172,48 @@ void App::save_settings() const
     f << "mode " << mode_id(mode_) << "\n";
     f << "music " << music_vol_ << "\n";
     f << "sfx " << sfx_vol_ << "\n";
+    if (has_fullscreen_pref_) f << "fullscreen " << (fullscreen_pref_ ? 1 : 0) << "\n";
+    return f.str();
+}
+
+bool App::save_settings() const
+{
+    if (dir_.empty()) return true;
+    // Written whole to a temp file, then renamed over the old one: a crash or a
+    // full disk mid-write leaves the previous settings, never a cut-off file.
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path target = fs::u8path(dir_ + "/settings.txt"), tmp = fs::u8path(dir_ + "/settings.txt.tmp");
+    {
+        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+        if (!f) return false;
+        f << settings_text();
+        if (!f.flush()) {
+            f.close();
+            fs::remove(tmp, ec);
+            return false;
+        }
+    }
+    fs::rename(tmp, target, ec);
+    if (ec) {
+        fs::remove(tmp, ec);
+        return false;
+    }
+    return true;
+}
+
+void App::set_fullscreen_state(bool on)
+{
+    // The window's real state is what is remembered for the next launch. The
+    // first report is the state the window opened in, not a choice.
+    const bool changed = fullscreen_known_ && on != fullscreen_;
+    fullscreen_ = on;
+    fullscreen_known_ = true;
+    if (changed && (!has_fullscreen_pref_ || fullscreen_pref_ != on)) {
+        fullscreen_pref_ = on;
+        has_fullscreen_pref_ = true;
+        save_settings();
+    }
 }
 
 void App::set_aspect(double aspect)
@@ -258,6 +316,12 @@ void App::cycle_display(int dir)
     save_settings();
 }
 
+void App::resume()
+{
+    resume_t_ = kResumeGrace;
+    go(Screen::Play);
+}
+
 void App::focus_lost()
 {
     if (screen_ == Screen::Play) {
@@ -295,6 +359,7 @@ void App::start_game()
     game_->set_cinematic(fx_);
     if (mode_ != GameMode::Endless) game_->begin(mode_);
     extra_flash_ = 0.0;
+    resume_t_ = 0.0;
     go(Screen::Play);
 }
 
@@ -427,8 +492,7 @@ void App::tick(const Pad &pad)
             if (story_attract_) {
                 go(Screen::Title);
             } else {
-                story_seen_ = true;
-                save_settings();
+                story_seen_ = true;  // for this session only (not saved): every launch shows it once
                 start_game();
             }
         }
@@ -455,6 +519,12 @@ void App::tick(const Pad &pad)
             go(Screen::Pause);
             break;
         }
+        if (resume_t_ > 0.0) {
+            // Back from the pause menu: the field holds still for a moment
+            // ("READY") so the run does not restart under the player's thumbs.
+            resume_t_ = std::max(0.0, resume_t_ - kStep);
+            break;
+        }
         if (game_) {
             game_->step(pad.game);
             game_advanced_ = true;
@@ -469,10 +539,10 @@ void App::tick(const Pad &pad)
         if (pad.up) pause_menu_ = (pause_menu_ + kPauseItems - 1) % kPauseItems;
         if (pad.down) pause_menu_ = (pause_menu_ + 1) % kPauseItems;
         if (pad.pause || pad.back) {
-            go(Screen::Play);
+            resume();
         } else if (pad.confirm) {
             switch (PauseItem(pause_menu_)) {
-            case PauseItem::Resume: go(Screen::Play); break;
+            case PauseItem::Resume: resume(); break;
             case PauseItem::Restart: leave_run(true); break;
             case PauseItem::Options:
                 option_ = 0;

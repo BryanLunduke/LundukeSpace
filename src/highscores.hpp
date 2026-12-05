@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -32,8 +33,14 @@ public:
     long best() const { return e_.empty() ? 0 : e_.front().score; }
 
     std::string serialize() const;
-    static HighScores parse(const std::string &text);  // tolerant; bad lines are skipped
+    // Tolerant: bad lines are skipped. *ok (if given) is false when the text is
+    // not a score table at all (no header) or every line in it is bad.
+    static HighScores parse(const std::string &text, bool *ok = nullptr);
+    static constexpr std::uintmax_t kMaxFileBytes = 65536;
 
+    // True when the file was read. A missing file returns false and changes
+    // nothing; a damaged one is renamed to <path>.bad, returns false and
+    // changes nothing (so the caller's defaults stay).
     bool load(const std::string &path);
     bool save(const std::string &path) const;  // write a temp file, then rename
 

@@ -50,7 +50,10 @@ enum class Event {
     Charge,       // a mothership weapon starts charging
     RedAlert,     // down to the last ship
     TimeUp,       // score attack: the clock ran out
+    DryFire,      // fire pressed with every shot already out (held for kFireBuffer)
+    LifeBanked,   // an extra ship earned at the ship cap, paid as points instead
 };
+inline constexpr int kEventCount = int(Event::LifeBanked) + 1;
 
 // Ways to play. Endless is the classic run; the others are short, agreed
 // courses with their own high-score tables.
@@ -106,6 +109,7 @@ struct Enemy {
     bool alive = true;
     bool grazed = false;               // never pays a graze (split pieces)
     double graze_wait = 0.0;           // seconds until it can pay another graze
+    int grazes = 0;                    // grazes it has paid (each repeat pays half, up to kGrazeRepeats)
     int family = 0;                    // split-family id for the combo (0 = none)
     int hp = 1;                        // hits to destroy (mothership parts take several)
     int slot = -1;                     // Pod: place around the core
@@ -148,6 +152,7 @@ struct Bullet {
     bool hostile = false;
     int owner = 0;  // reserved; player shots are 0
     bool grazed = false;
+    double launch = 0.0;  // seconds left of a slow start (mothership shots, kLaunchTime)
     Vec2 prev_pos;  // where the step began, for drawing between steps
     bool has_prev = false;
 };
@@ -250,7 +255,32 @@ inline constexpr double kIntroTime = 2.0;       // "WAVE N" before the enemies a
 inline constexpr double kRestTime = 1.4;        // quiet beat after a clear
 inline constexpr int kGrazePoints = 200;      // was 25 (LS-19)
 inline constexpr double kGrazeRearm = 2.0;    // an enemy pays a graze again after this many seconds (LS-19)
-inline constexpr double kGrazeBand = 26.0;      // extra reach beyond touching, world units (was 22, LS-19)
+// Grazes are measured between the drawn outlines (hitshape.hpp): a pass pays
+// when the lines are visibly apart (more than the clear distance) and within the band.
+inline constexpr double kGrazeBand = 26.0;      // reach of the graze band, world units (was 22, LS-19)
+inline constexpr double kGrazeClear = 4.0;      // ship vs enemy: lines visibly apart
+inline constexpr double kShotGrazeClear = 6.5;  // ship vs an enemy shot (drawn 5 units across)
+// The same enemy pays less each time it is grazed again (halved), and at most
+// kGrazeRepeats times a wave, so circling one enemy is not a score farm.
+inline constexpr int kGrazeRepeats = 3;
+// Lurking: kLurkTime seconds in play without a kill stops grazes and crates
+// paying, and a hunter Dart warps in every kLurkHunterEvery seconds after that.
+inline constexpr double kLurkTime = 20.0;
+inline constexpr double kLurkHunterEvery = 8.0;
+// Fire: a press with every shot out is held this long and fires the moment
+// one lands (no press is eaten), and the cooldown runs only for shots fired.
+inline constexpr double kFireBuffer = 0.15;
+// Hit shapes: how far outside the drawn line still counts.
+inline constexpr double kShotReach = 3.0;         // the player's shot vs an enemy outline
+inline constexpr double kHostileShotReach = 1.5;  // an enemy shot's centre vs the ship's arrowhead (it is drawn 5 across: a forgiving core)
+// Respawn: wait this long for the centre to clear, then take the clearest spot
+// on the field; a spot that is not fully clear gets extra protection.
+inline constexpr double kRespawnWait = 2.5;
+inline constexpr double kRespawnCrowdedInvuln = 1.5;
+// Protection never runs out while the ship still overlaps an enemy (up to this much longer).
+inline constexpr double kInvulnHoldMax = 2.0;
+// Points per kill grow each sector, so later sectors pay more (kind points x (1 + step x (sector - 1))).
+inline constexpr double kSectorPointsStep = 0.25;
 inline constexpr double kComboWindow = 1.6;     // seconds to kill every piece of a split
 inline constexpr double kChainWindow = 4.0;     // seconds between combos to keep a chain
 inline constexpr long kComboBase = 50;          // x chain level
@@ -258,6 +288,11 @@ inline constexpr int kMaxChain = 5;
 inline constexpr double kShakeDecay = 1.6;      // trauma per second
 inline constexpr double kCrateTip = 3.5;        // seconds the first-crate tip shows
 
+// Chance that a bonus crate is the rare gold extra-life crate: from wave 3,
+// kGoldCrateBase, rising kGoldCrateStep a wave to kGoldCrateMax (was 6% + 1% to 15%).
+inline constexpr double kGoldCrateBase = 0.04;
+inline constexpr double kGoldCrateStep = 0.005;
+inline constexpr double kGoldCrateMax = 0.08;
 // Chance that a bonus crate is the rare gold extra-life crate.
 double life_crate_chance(int wave);
 // Hit rate bonus at the end of a wave (0 if fewer than 8 shots were fired).
@@ -343,9 +378,44 @@ inline constexpr double kSlowTime = 0.9;  // real seconds
 
 inline constexpr int kStartLives = 3;
 inline constexpr int kMaxLives = 6;
-// Extra ships at 20,000, 50,000 and 100,000, then every kExtraLifeEvery (LS-04).
-inline constexpr long kExtraLifeFirst[3] = {20000, 50000, 100000};
-inline constexpr long kExtraLifeEvery = 35000;
+// Extra ships at 30,000, 100,000 and 200,000, then every kExtraLifeEvery
+// (was 20k/50k/100k + 35k: ten extra ships a run for an average player).
+inline constexpr long kExtraLifeFirst[3] = {30000, 100000, 200000};
+inline constexpr long kExtraLifeEvery = 150000;
+// Mothership fire, tunable. Pods fire every kPodFireGap[sector 1, 2, 3+]
+// seconds, stretched once more than kPodFireFull pods fire so a big ring adds
+// targets, not a wall of shots. The core fires every kCoreShieldedGap seconds
+// behind its shield and kCoreExposedGap once open, times kCoreSectorSlow for
+// sectors 1, 2 and 3+; its open fan is at most kCoreFanMax shots.
+inline constexpr double kPodFireGap[3] = {5.2, 4.4, 3.8};
+inline constexpr int kPodFireFull = 4;
+inline constexpr double kPodFirstShot = 2.0;  // seconds after arrival before the first pod fires
+inline constexpr double kCoreShieldedGap = 3.6;
+inline constexpr double kCoreExposedGap = 2.4;
+inline constexpr double kCoreSectorSlow[3] = {1.5, 1.3, 1.1};
+inline constexpr int kCoreFanMax = 6;
+inline constexpr int kFirstCoreFan = 4;  // the first mothership's open fan (then 4 + sector, to kCoreFanMax)
+// Core shots leave the muzzle at kLaunchSpeed of full speed and reach it over
+// kLaunchTime seconds, so a fan fired at point-blank range can still be read
+// and dodged (it was a quarter of a new player's mothership losses).
+inline constexpr double kLaunchTime = 0.4;
+inline constexpr double kLaunchSpeed = 0.45;
+// Pod shot speed as a share of the sector's shot speed, sectors 1..4 (then 1):
+// the shielded phase was where most mothership deaths came from.
+inline constexpr double kPodShotSpeed[4] = {0.65, 0.8, 0.86, 0.92};
+// Within a sector the waves climb toward the mothership: enemy speed is
+// multiplied, and the Prism fire gap divided, by kSectorRamp[wave in sector - 1],
+// so the waves before a boss lead up to it instead of a flat run and a wall.
+inline constexpr double kSectorRamp[5] = {1.0, 1.05, 1.12, 1.22, 1.0};
+inline constexpr double kMaxPlanSpeed = 2.2;  // the ramp never pushes enemy speed past this
+// The first wave with a (slow) Prism, so shots arrive before the first boss.
+inline constexpr int kFirstPrismWave = 2;
+// An extra ship (or gold crate) earned with every slot full pays this instead.
+inline constexpr long kLifeAtCapPoints = 5000;
+// Gauntlet is a fixed course: no extra ships from score, only from gold crates.
+inline constexpr bool kGauntletScoreLives = false;
+// The score counter stops here (nine digits, as the table stores).
+inline constexpr long kMaxScore = 999999999L;
 inline constexpr int kBossRushLives = 5;  // Boss Rush starts with more ships, no waves to earn them (LS-05)
 inline constexpr int kMaxPlayerBullets = 5;
 inline constexpr double kShipRadius = 14.0;
@@ -359,6 +429,8 @@ public:
     // 1 = as it is), for drawing between fixed steps on a fast display. Moving
     // things only: rules, timers and scores are those of the current step.
     Game interpolated(double alpha) const;
+    // The same into an existing game, reusing its storage (the per-frame path).
+    void interpolate_into(Game &out, double alpha) const;
 
     // Round 3: mothership traits, unzip and scorch, shield ripple, boss arrival.
     BossTrait trait() const { return boss_trait(sector()); }
@@ -459,6 +531,8 @@ public:
     long hits() const { return hits_; }
     long shots() const { return shots_; }
     double play_time() const { return play_time_; }
+    double lurk_time() const { return lurk_t_; }      // seconds in play since the last kill
+    bool lurking() const { return lurk_t_ >= kLurkTime; }
     void resize(double w, double h);
 
 private:
@@ -472,7 +546,6 @@ private:
     void burst(Vec2 at, Vec2 vel, int color, int count, double size, double speed = 1.0);
     bool center_clear() const;
     void place_ship_at_center();
-    void fire();
     void clear_wave();
     void graze();
     void spark(Vec2 at, int color, int count = 7, double reach = 18.0);
@@ -552,9 +625,20 @@ private:
     bool alerted_ = false;
     bool wave_start_pending_ = false;
     bool fire_edge_ = false;
+    double fire_buffer_ = 0.0;   // a press waiting for a free shot (kFireBuffer)
+    double lurk_t_ = 0.0;        // seconds in play since the last kill
+    double hunter_t_ = 0.0;      // lurking: seconds until the next hunter
+    double invuln_hold_ = 0.0;   // protection held on while overlapping something
+    bool try_fire();             // fires if a shot slot is free
+    double spot_clearance(Vec2 p) const;
+    Vec2 safest_spot() const;
+    bool ship_overlapping() const;
+    long kill_points(const Enemy &e) const;
+    void bank_life(Vec2 at, long points);
+    void spawn_hunter();
     void spawn_boss();
     Vec2 pick_boss_spot_rng();
-    void update_trait(Enemy &core);
+    void update_trait(size_t core_index);
     void split_core(size_t index);
     void add_scorch(Vec2 at, double radius, int color);
     void core_volley(Enemy &core, Vec2 from, double aim, int shots, double spread, double speed);

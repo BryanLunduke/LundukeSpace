@@ -20,23 +20,43 @@ TEST(new_enemy_each_early_wave)
     CHECK(wave_plan(2).spikers == 0 && wave_plan(3).spikers > 0);
     CHECK(wave_plan(3).hexes == 0 && wave_plan(4).hexes > 0);
     CHECK(wave_plan(4).gyros == 0 && wave_plan(5).gyros > 0);
-    CHECK(wave_plan(2).prisms == 0 && wave_plan(3).prisms == 1);  // one slow Prism before the first boss (LS-05)
-    CHECK(wave_plan(3).prism_fire > 4.0);
+    CHECK(wave_plan(kFirstPrismWave - 1).prisms == 0 && wave_plan(kFirstPrismWave).prisms == 1);  // one slow Prism well before the first boss
+    CHECK(wave_plan(kFirstPrismWave).prism_fire > 4.0);  // the first Prism is slow
+    CHECK(wave_plan(3).prism_fire > 3.5);
 }
 
 TEST(difficulty_never_eases)
 {
+    // The same slot of the next sector is never easier, and within a sector the
+    // waves climb toward the mothership (kSectorRamp); only the first wave of a
+    // new sector may step back down from the wave before the boss.
     for (int w = 1; w < 60; ++w) {
-        const WavePlan a = wave_plan(w), b = wave_plan(w + 1);
+        const WavePlan a = wave_plan(w), b = wave_plan(w + 1), c = wave_plan(w + kWavesPerSector);
         CHECK(b.total() >= a.total());
-        CHECK(b.speed >= a.speed);
-        CHECK(b.prism_fire <= a.prism_fire);
         CHECK(b.crate_chance >= a.crate_chance);
+        CHECK(c.speed >= a.speed - 1e-9);
+        CHECK(c.prism_fire <= a.prism_fire + 1e-9);
+        if (wave_in_sector(w) < kWavesPerSector - 1) {
+            CHECK(b.speed >= a.speed);
+            CHECK(b.prism_fire <= a.prism_fire);
+        }
     }
     CHECK(wave_plan(10).total() > wave_plan(1).total() * 2);
     CHECK(wave_plan(100).speed <= 2.0);
+    for (int w = 1; w < 120; ++w) CHECK(wave_plan(w).speed <= kMaxPlanSpeed + 1e-9);
     CHECK(wave_plan(100).prism_fire >= 1.2);
     CHECK(wave_plan(100).total() <= 23);
+}
+
+TEST(sector_ramp_leads_into_the_boss)
+{
+    // Waves 1-4 of a sector get harder each step; the boss wave plan is unramped.
+    for (int s = 0; s < 4; ++s) {
+        const int w0 = s * kWavesPerSector + 1;
+        for (int k = 0; k < 3; ++k) CHECK(wave_plan(w0 + k + 1).speed > wave_plan(w0 + k).speed || wave_plan(w0 + k + 1).speed >= kMaxPlanSpeed - 1e-9);
+    }
+    CHECK_NEAR(kSectorRamp[kWavesPerSector - 1], 1.0, 1e-12);
+    CHECK_NEAR(kSectorRamp[0], 1.0, 1e-12);  // wave 1 is unchanged
 }
 
 TEST(wave_intro_then_spawn_away_from_ship)

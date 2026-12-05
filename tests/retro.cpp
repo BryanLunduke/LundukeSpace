@@ -338,7 +338,10 @@ TEST(gold_crate_gives_a_ship_but_not_past_the_cap)
     const long before = f.score();
     f.destroy_enemy(0);
     CHECK(f.lives() == kMaxLives);
-    CHECK(f.score() == before + 500 + 1000);
+    // 500 for the crate and the ship paid as points (which can itself cross a
+    // threshold and bank another one).
+    CHECK(f.score() - before - 500 >= kLifeAtCapPoints && (f.score() - before - 500) % kLifeAtCapPoints == 0);
+    CHECK(has_event(f, Event::LifeBanked));
     f.start_wave(8);
     int gold = 0;
     for (int i = 0; i < 300; ++i) {
@@ -427,13 +430,14 @@ TEST(new_enemy_callouts_name_each_kind_once)
     Game g(1440, 900, 61);
     CHECK(g.new_kinds().empty());  // wave 1: only the cubes you already know
     g.start_wave(2);
-    CHECK(g.new_kinds().size() == 1);
-    CHECK(g.new_kinds()[0] == Kind::Frame);
+    // Frame, and the first slow-firing Prism (kFirstPrismWave: a shooter well before the first boss).
+    static_assert(kFirstPrismWave == 2, "update this callout test with the prism wave");
+    CHECK(g.new_kinds().size() == 2);
+    CHECK(g.new_kinds()[0] == Kind::Frame && g.new_kinds()[1] == Kind::Prism);
     g.start_wave(2);
     CHECK(g.new_kinds().empty());  // seen already
     g.start_wave(3);
-    // Spiker, and the first slow-firing Prism (LS-05: a shooter before the first boss).
-    CHECK(g.new_kinds().size() == 2 && g.new_kinds()[0] == Kind::Spiker && g.new_kinds()[1] == Kind::Prism);
+    CHECK(g.new_kinds().size() == 1 && g.new_kinds()[0] == Kind::Spiker);
     g.start_wave(6);
     CHECK(g.new_kinds().size() == 2);  // Hex and Gyro arrive together
     CHECK(g.new_kinds()[0] == Kind::Hex && g.new_kinds()[1] == Kind::Gyro);

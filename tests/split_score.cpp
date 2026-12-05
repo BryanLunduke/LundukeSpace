@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Splitting and scoring rules.
 #include "check.hpp"
+
+#include <algorithm>
 #include "game.hpp"
 
 using namespace space;
@@ -125,30 +127,36 @@ TEST(points_table_grows_as_targets_shrink)
 
 TEST(extra_life_schedule)
 {
-    // LS-04: ships at 20k, 50k and 100k, then every kExtraLifeEvery, up to kMaxLives.
+    // Ships at kExtraLifeFirst (30k, 80k, 150k), then every kExtraLifeEvery, up to
+    // kMaxLives; past the cap each one pays kLifeAtCapPoints instead (Dec 2026).
     Game g = playing(7);
     CHECK(g.lives() == 3);
-    g.add_score(19990);
+    g.add_score(kExtraLifeFirst[0] - 10);
     CHECK(g.lives() == 3);
     g.add_score(10);
     CHECK(g.lives() == 4);
-    g.add_score(29999);
+    g.add_score(kExtraLifeFirst[1] - kExtraLifeFirst[0] - 1);
     CHECK(g.lives() == 4);
     g.add_score(1);
     CHECK(g.lives() == 5);
-    g.add_score(50000);
+    g.add_score(kExtraLifeFirst[2] - kExtraLifeFirst[1]);
     CHECK(g.lives() == 6);
     CHECK(kMaxLives == 6);
-    CHECK(g.score() == 100000);
+    CHECK(g.score() == kExtraLifeFirst[2]);
     g.set_lives(5);
     g.add_score(kExtraLifeEvery - 1);
     CHECK(g.lives() == 5);
     g.add_score(1);
     CHECK(g.lives() == 6);
-    g.add_score(1000000);
+    // Ten more thresholds with every slot full: each is paid as points.
+    g.add_score(10 * kExtraLifeEvery);
     CHECK(g.lives() == kMaxLives);
+    CHECK(std::count(g.events().begin(), g.events().end(), Event::LifeBanked) == 10);
     g.add_score(-50);
-    CHECK(g.score() == 1000000 + 100000 + kExtraLifeEvery);
+    CHECK(g.score() == kExtraLifeFirst[2] + 11 * kExtraLifeEvery + 10 * kLifeAtCapPoints);
+    // The counter stops at nine digits.
+    g.add_score(kMaxScore);
+    CHECK(g.score() == kMaxScore);
 }
 
 TEST(game_over_after_last_ship)
@@ -168,13 +176,23 @@ TEST(game_over_after_last_ship)
 
 TEST(shot_accounting)
 {
+    // A shot that lands is a hit; a ram is not (Dec 2026).
     Game g = playing(9);
-    g.add_enemy(g.make_enemy(Kind::Cube, 3, {100, 100}, {0, 0}));
+    const Vec2 c = g.ship().pos;
+    g.add_enemy(g.make_enemy(Kind::Cube, 1, c + Vec2{0, -120}, {0, 0}));
+    g.add_enemy(g.make_enemy(Kind::Cube, 3, {100, 100}, {0, 0}));  // keeps the wave going
     Input fire;
     fire.fire = true;
     g.step(fire);
     CHECK(g.shots() == 1);
-    g.destroy_enemy(0);
+    for (int i = 0; i < 30 && g.hits() == 0; ++i) g.step(Input{});
+    CHECK(g.hits() == 1);
+    g.clear_enemies();
+    g.add_enemy(g.make_enemy(Kind::Cube, 3, {100, 100}, {0, 0}));
+    g.add_enemy(g.make_enemy(Kind::Cube, 1, c, {0, 0}));
+    g.set_invulnerable(0);
+    g.step(Input{});
+    CHECK(g.phase() == Phase::Dying);
     CHECK(g.hits() == 1);
 }
 

@@ -204,9 +204,10 @@ struct Controls {
             if (!rep && (k == SDLK_SPACE || k == SDLK_LCTRL || k == SDLK_RCTRL)) edges.game.fire = true;
             if (!rep && k == SDLK_F11) fullscreen_toggle = true;
             if (!rep && k == SDLK_M && app.screen() != Screen::Entry) app.toggle_sound();
-            // The display look changes from the menus only, never mid-run by a stray key.
+            // The display look and the motion effects change from the menus only,
+            // never mid-run by a stray key (F sits next to D, the turn key).
             if (!rep && k == SDLK_C && app.screen() != Screen::Entry && app.screen() != Screen::Play) app.cycle_display();
-            if (!rep && k == SDLK_F && app.screen() != Screen::Entry) app.toggle_motion_fx();
+            if (!rep && k == SDLK_F && app.screen() != Screen::Entry && app.screen() != Screen::Play) app.toggle_motion_fx();
             if (app.screen() == Screen::Entry && ((k >= SDLK_A && k <= SDLK_Z) || (k >= SDLK_0 && k <= SDLK_9))) {
                 // In initials entry the letter keys type; W/A/S/D do not move.
                 if (!rep) edges.typed = char(k >= SDLK_A && k <= SDLK_Z ? 'A' + (k - SDLK_A) : '0' + (k - SDLK_0));
@@ -214,6 +215,22 @@ struct Controls {
             }
             break;
         }
+        // The mouse in the menus: the wheel chooses, the left button selects,
+        // the right button goes back. In play it does nothing.
+        case SDL_EVENT_MOUSE_WHEEL:
+            if (app.screen() != Screen::Play && e.wheel.y != 0.0f) {
+                const bool up = (e.wheel.direction == SDL_MOUSEWHEEL_FLIPPED) ? e.wheel.y < 0 : e.wheel.y > 0;
+                (up ? edges.up : edges.down) = true;
+                edges.any = true;
+            }
+            break;
+        case SDL_EVENT_MOUSE_BUTTON_DOWN:
+            if (app.screen() != Screen::Play) {
+                if (e.button.button == SDL_BUTTON_LEFT) edges.confirm = true;
+                if (e.button.button == SDL_BUTTON_RIGHT) edges.back = true;
+                edges.any = true;
+            }
+            break;
         case SDL_EVENT_GAMEPAD_ADDED:
             open(e.gdevice.which, app);
             break;
@@ -223,7 +240,10 @@ struct Controls {
                 SDL_CloseGamepad(pads[i]);
                 pads.erase(pads.begin() + long(i));
                 app.focus_lost();  // pause when a pad drops out
+                // The prompts follow the pad still connected, or go back to the
+                // keyboard's (the Deck's own names on a Deck).
                 if (!pads.empty()) app.set_pad_kind(kind_of(pads.back()));
+                else app.set_pad_kind(env_on("SteamDeck") ? PadKind::SteamDeck : PadKind::Generic);
                 break;
             }
             break;
@@ -439,9 +459,13 @@ int main(int argc, char **argv)
     const bool smoke = env_on("LUNDUKE_SPACE_SMOKE");
     const bool ui_test = env_on("LUNDUKE_SPACE_UI_TEST");
     bool fullscreen = env_on("SteamDeck");
+    bool fullscreen_forced = false;  // --fullscreen / --windowed beat the saved choice
     for (int i = 1; i < argc; ++i) {
-        if (std::strcmp(argv[i], "--fullscreen") == 0) fullscreen = true;
-        if (std::strcmp(argv[i], "--windowed") == 0) fullscreen = false;
+        if (std::strcmp(argv[i], "--fullscreen") == 0) fullscreen = fullscreen_forced = true;
+        if (std::strcmp(argv[i], "--windowed") == 0) {
+            fullscreen = false;
+            fullscreen_forced = true;
+        }
         if (std::strcmp(argv[i], "--version") == 0) {
             std::cout << "Lunduke Space " << LUNDUKE_SPACE_VERSION << "\n";
             return 0;
@@ -469,14 +493,39 @@ int main(int argc, char **argv)
         SDL_Quit();
         return 1;
     }
-    SDL_SetRenderVSync(ren, 1);
+    // Without vsync (a driver that refuses it) the loop paces itself instead.
+    const bool vsync = SDL_SetRenderVSync(ren, 1);
+    if (!vsync) std::cerr << "vsync unavailable (" << SDL_GetError() << "); pacing frames in software\n";
     set_icon(win);
-    if (fullscreen) SDL_HideCursor();
 
     int pw = 0, ph = 0;
     SDL_GetWindowSizeInPixels(win, &pw, &ph);
     const bool self_test = smoke || ui_test;
     App app(self_test ? std::string() : data_dir(), ph > 0 ? double(pw) / ph : 1.6);
+    // The window comes back the way the player left it (unless the command line says otherwise).
+    if (!self_test && !fullscreen_forced && app.has_fullscreen_pref() && app.fullscreen_pref() != fullscreen) {
+        fullscreen = app.fullscreen_pref();
+        SDL_SetWindowFullscreen(win, fullscreen);
+        SDL_GetWindowSizeInPixels(win, &pw, &ph);
+    }
+    // The pointer hides in play and in fullscreen, and when the mouse rests
+    // in the menus; moving it brings it back in a window.
+    Uint64 mouse_moved_ns = 0;
+    bool cursor_shown = true;
+    auto update_cursor = [&](Uint64 now_ns) {
+        const bool want = !fullscreen && app.screen() != Screen::Play && mouse_moved_ns != 0 && now_ns - mouse_moved_ns < 2000000000ULL;
+        if (want == cursor_shown) return;
+        cursor_shown = want;
+        if (want) SDL_ShowCursor();
+        else SDL_HideCursor();
+    };
+    update_cursor(SDL_GetTicksNS());
+    // Software frame cap: used when vsync is off, or when presenting turns out
+    // not to wait for the display (frames far faster than its refresh).
+    double refresh = 60.0;
+    if (const SDL_DisplayMode *dm = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(win)); dm && dm->refresh_rate > 1.0f)
+        refresh = dm->refresh_rate;
+    bool soft_cap = !vsync;
     Sound sound;
     sound.enable(app.sound_on() && !self_test);
 
@@ -558,7 +607,7 @@ int main(int argc, char **argv)
         bool running = true;
         const bool show_fps = env_on("LUNDUKE_SPACE_FPS");
         Uint64 fps_start = last, paint_ns = 0;
-        int frames = 0, skipped = 0;
+        int frames = 0, skipped = 0, fast_frames = 0;
         while (running && !app.quit_requested()) {
             SDL_Event e;
             bool toggle_fs = false;
@@ -566,6 +615,7 @@ int main(int argc, char **argv)
             while (SDL_PollEvent(&e)) {
                 switch (e.type) {
                 case SDL_EVENT_QUIT: running = false; break;
+                case SDL_EVENT_MOUSE_MOTION: mouse_moved_ns = SDL_GetTicksNS(); break;
                 // Losing the window in any way pauses a run: focus, hidden or covered
                 // (the Steam overlay / quick access menu under gamescope), minimised,
                 // or the system going to sleep.
@@ -583,11 +633,12 @@ int main(int argc, char **argv)
             if (toggle_fs) {
                 fullscreen = !fullscreen;
                 SDL_SetWindowFullscreen(win, fullscreen);
-                if (fullscreen) SDL_HideCursor(); else SDL_ShowCursor();
             }
             app.set_fullscreen_state(fullscreen);
+            update_cursor(SDL_GetTicksNS());
             const Uint64 now = SDL_GetTicksNS();
-            const int todo = pacer.advance((now - last) / 1e9);
+            const double frame_dt = (now - last) / 1e9;
+            const int todo = pacer.advance(frame_dt);
             last = now;
             // A long gap (resume from suspend, a stall): pause, and run no unseen catch-up.
             if (pacer.stalled()) app.focus_lost();
@@ -608,8 +659,24 @@ int main(int argc, char **argv)
             }
             if (app.sound_on() != was_sound) sound.enable(app.sound_on());
             const Uint64 f0 = SDL_GetTicksNS();
-            const bool lerping = app.game_advanced() && !pacer.stalled();
+            // Locked to a ~60 Hz display (one step per refresh), the newest step is
+            // drawn as is: blending from the step before only adds a frame of lag.
+            const bool lerping = app.game_advanced() && !pacer.stalled() && !pacer.locked();
             const bool painted = frame(lerping ? pacer.alpha() : 1.0, steps > 0 || lerping || toggle_fs);
+            if (painted) {
+                // Presenting should wait for the display; if 30 painted frames in a
+                // row start under 0.8 of a refresh apart, it does not, and the loop
+                // caps itself from then on.
+                fast_frames = frame_dt < 0.8 / refresh ? fast_frames + 1 : 0;
+                if (fast_frames >= 30 && !soft_cap) {
+                    soft_cap = true;
+                    std::cerr << "present does not wait for vsync; pacing frames in software\n";
+                }
+                if (soft_cap) {
+                    const double left = 1.0 / refresh - (SDL_GetTicksNS() - now) / 1e9;
+                    if (left > 0.0005) SDL_DelayNS(Uint64(left * 1e9));
+                }
+            }
             // Nothing new to show (menus, pause, scores on a display faster than
             // 60 Hz): sleep until the next step is due instead of repainting.
             if (!painted) SDL_DelayNS(Uint64(std::max(0.0, (1.0 - pacer.alpha()) * kStep - 0.0005) * 1e9));

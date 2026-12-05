@@ -163,6 +163,7 @@ void Synth::trigger(Event e, Cue c)
     case Event::WaveStart:
     case Event::WaveClear:
     case Event::TimeUp:
+    case Event::LifeBanked:
     case Event::ShipLost:
     case Event::Charge:
     case Event::Bonus:
@@ -274,6 +275,15 @@ void Synth::trigger(Event e, Cue c)
     case Event::Bonus:
         v(Wave::Triangle, 660, 1320, 0.18, 0.15);
         v(Wave::Triangle, 880, 1760, 0.2, 0.13, 0.12);
+        break;
+    case Event::DryFire:
+        // Every shot is out: a dull, quiet click, so a mashed button is not silent.
+        v(Wave::Square, 180, 140, 0.025, 0.05, 0, 2.0, 0.25);
+        break;
+    case Event::LifeBanked:
+        // An extra ship paid as points: the extra-ship run, then a coin.
+        for (int i = 0; i < 3; ++i) v(Wave::Triangle, 660 * (1 + i * 0.25), 660 * (1 + i * 0.25), 0.08, 0.18, i * 0.08);
+        v(Wave::Square, 1975, 2637, 0.16, 0.06, 0.26);
         break;
     }
 }
@@ -498,15 +508,19 @@ void Synth::render_stereo(float *lr, int frames)
     };
     // The sequencer: schedule each sixteenth at its sample, then mix.
     if (music_on_ && music_vol_ > 0.0) {
-        // Steps that fall inside this block start at the block start
-        // (blocks are short, ~10-20 ms, so the swing is inaudible).
-        double left = frames * dt;
-        while (step_clock_ <= left) {
-            left -= std::max(0.0, step_clock_);
+        // Each step that falls inside this block starts at its own sample
+        // (its voices wait out the offset), so the groove does not swing
+        // with the audio block size.
+        const double block = frames * dt;
+        double at = 0.0;
+        while (at + std::max(0.0, step_clock_) <= block) {
+            at += std::max(0.0, step_clock_);
+            const size_t before = music_.size();
             sequencer_step();
+            for (size_t i = before; i < music_.size(); ++i) music_[i].delay += at;
             step_clock_ = 60.0 / music_bpm(mood_) / 4.0;
         }
-        step_clock_ -= left;
+        step_clock_ -= block - at;
         mix(music_, 0.55 * music_vol_);
     } else {
         music_.clear();
@@ -555,7 +569,9 @@ void Synth::render_stereo(float *lr, int frames)
 
 void Synth::render(float *out, int n)
 {
-    std::vector<float> lr(size_t(2 * n));
+    // A kept scratch buffer: render is called from one audio thread.
+    std::vector<float> &lr = mono_scratch_;
+    if (lr.size() < size_t(2 * n)) lr.resize(size_t(2 * n));
     render_stereo(lr.data(), n);
     for (int i = 0; i < n; ++i) out[i] = 0.5f * (lr[size_t(2 * i)] + lr[size_t(2 * i + 1)]);
 }
