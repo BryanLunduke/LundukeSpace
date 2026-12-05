@@ -42,6 +42,9 @@
 #if defined(__SSE2__)
 #include <emmintrin.h>
 #endif
+#if defined(__linux__)
+#include <sched.h>
+#endif
 
 namespace space {
 
@@ -106,6 +109,16 @@ public:
     Pool()
     {
         unsigned n = std::thread::hardware_concurrency();
+#if defined(__linux__)
+        // Only the CPUs this process may run on (taskset, containers, Flatpak
+        // or Steam CPU limits): more workers than that just fight for time.
+        cpu_set_t set;
+        CPU_ZERO(&set);
+        if (sched_getaffinity(0, sizeof set, &set) == 0) {
+            const int allowed = CPU_COUNT(&set);
+            if (allowed > 0 && (n == 0 || unsigned(allowed) < n)) n = unsigned(allowed);
+        }
+#endif
         if (n == 0) n = 2;
         if (n > 8) n = 8;
         workers_ = int(n) - 1;

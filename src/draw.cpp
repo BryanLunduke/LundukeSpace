@@ -3,6 +3,8 @@
 // See COPYING.
 
 #include "draw.hpp"
+
+#include "hitshape.hpp"
 #include "input.hpp"
 
 #include "models.hpp"
@@ -11,10 +13,12 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <cstdio>
 #include <deque>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 #if defined(__SSE2__)
@@ -88,6 +92,11 @@ void use_theme(int theme)
 // Lines grouped by colour and brightness, stroked together with glow.
 bool g_beam = true;  // XY beam modulation (DrawOptions::beam)
 bool g_motion = true;  // shake / flicker on (DrawOptions::motion); off, nothing blinks
+// The widest, faintest halo stroke. The CRT modes' own bloom already spreads
+// every line that far, so they skip it (about a third of a busy frame's paint
+// on four cores) and the picture after the CRT pass stays the same to the eye.
+bool g_wide_halo = true;
+constexpr double kCrtInnerHalo = 0.26;
 
 // A blinking cue: `hi` for the first `on` seconds of every `period`, else `lo`.
 // With shake and flicker off it holds steady at `hi` (accessibility).
@@ -112,8 +121,74 @@ int beam_class(double dx, double dy, double unit)
 
 namespace {
 
+// The vectors a Lines fills, kept between frames so a frame reuses their
+// capacity instead of allocating thousands of times. Draw is single-threaded;
+// Lines take a store from the pool and hand it back when they go away.
+struct LineStore {
+    std::vector<Seg2> buckets[kPalCount * 16];
+    std::vector<int> used;  // bucket keys with lines this frame
+    struct Custom {
+        Seg2 seg;
+        Rgb c;
+        double alpha;
+    };
+    std::vector<Custom> custom;
+    std::vector<std::vector<Seg2>> singles;
+    struct Set {
+        const std::vector<Seg2> *segs;
+        Rgb c;
+        double alpha;
+    };
+    std::vector<Set> sets;
+    struct Dot {
+        float x, y, r, g, b;
+    };
+    std::vector<Dot> dots;
+    void reset()
+    {
+        for (int k : used) buckets[k].clear();
+        used.clear();
+        custom.clear();
+        sets.clear();
+        dots.clear();
+    }
+};
+
+class LinePool {
+public:
+    LineStore *take()
+    {
+        if (free_.empty()) {
+            all_.push_back(std::make_unique<LineStore>());
+            return all_.back().get();
+        }
+        LineStore *st = free_.back();
+        free_.pop_back();
+        return st;
+    }
+    void give(LineStore *st)
+    {
+        st->reset();
+        free_.push_back(st);
+    }
+
+private:
+    std::vector<std::unique_ptr<LineStore>> all_;
+    std::vector<LineStore *> free_;
+};
+
+LinePool &line_pool()
+{
+    static LinePool pool;
+    return pool;
+}
+
 class Lines {
 public:
+    Lines() : st_(line_pool().take()) {}
+    ~Lines() { line_pool().give(st_); }
+    Lines(const Lines &) = delete;
+    Lines &operator=(const Lines &) = delete;
     // Per-object flicker gain and beam jitter (pixels) for the lines added next.
     void set_fx(double gain, double jx, double jy)
     {
@@ -149,30 +224,35 @@ public:
             tilt_point(x0, y0);
             tilt_point(x1, y1);
         }
-        buckets_[color * 16 + a].push_back({x0 + jx_, y0 + jy_, x1 + jx_, y1 + jy_, color});
+        const int key = std::clamp(color, 0, kPalCount - 1) * 16 + a;
+        std::vector<Seg2> &b = st_->buckets[key];
+        if (b.empty()) st_->used.push_back(key);
+        b.push_back({x0 + jx_, y0 + jy_, x1 + jx_, y1 + jy_, color});
     }
     void add_rgb(double x0, double y0, double x1, double y1, Rgb c, double alpha = 1.0)
     {
-        custom_.push_back({{x0 + jx_, y0 + jy_, x1 + jx_, y1 + jy_, 0}, c, alpha * gain_});
+        st_->custom.push_back({{x0 + jx_, y0 + jy_, x1 + jx_, y1 + jy_, 0}, c, alpha * gain_});
     }
     // Light glow: only the narrow halo (for big full-screen line work like the tunnel).
     void set_light_glow(bool on) { light_ = on; }
     void flush(cairo_t *cr, double unit, bool glow)
     {
         // Gather every stroke set first (colour, alpha, segments), then draw.
+        auto &sets_ = st_->sets;
         sets_.clear();
-        for (auto &kv : buckets_) {
-            const int color = kv.first / 16;
+        // Ascending key order, as the old ordered map drew them.
+        std::sort(st_->used.begin(), st_->used.end());
+        for (int key : st_->used) {
+            const int color = key / 16;
             Rgb c = g_pal[color];
             c = {std::min(1.0, c.r + g_alert.r), std::max(0.0, c.g - g_alert.g), std::max(0.0, c.b - g_alert.b)};
-            sets_.push_back({&kv.second, c, (kv.first % 16) / 12.0});
+            sets_.push_back({&st_->buckets[key], c, (key % 16) / 12.0});
         }
-        for (auto &cs : custom_) {
-            singles_.push_back({cs.seg});
-        }
-        {
-            size_t i = 0;
-            for (auto &cs : custom_) sets_.push_back({&singles_[i++], cs.c, cs.alpha});
+        auto &custom = st_->custom;
+        if (st_->singles.size() < custom.size()) st_->singles.resize(custom.size());
+        for (size_t i = 0; i < custom.size(); ++i) {
+            st_->singles[i].assign(1, custom[i].seg);
+            sets_.push_back({&st_->singles[i], custom[i].c, custom[i].alpha});
         }
         const bool beam = g_beam && !light_ && !backdrop_;
         if (beam) {
@@ -198,7 +278,7 @@ public:
                 cairo_t *c = cairo_create(bs);
                 cairo_translate(c, m.x0, m.y0 - y0);
                 const double lo = y0 - m.y0 - pad, hi = y1 - m.y0 + pad;
-                std::vector<Seg2> mine;
+                thread_local std::vector<Seg2> mine;  // reused frame to frame on each worker
                 for (const auto &st : sets_) {
                     mine.clear();
                     for (const auto &sg : *st.segs) {
@@ -214,23 +294,22 @@ public:
         } else {
             for (const auto &st : sets_) stroke_set(cr, *st.segs, st.c, st.alpha, unit, glow, light_, backdrop_);
         }
-        buckets_.clear();
-        custom_.clear();
-        singles_.clear();
+        for (int key : st_->used) st_->buckets[key].clear();
+        st_->used.clear();
+        custom.clear();
         sets_.clear();
         dwell_dots(cr, unit);
     }
 
 private:
-    struct Dot {
-        float x, y, r, g, b;
-    };
+    using Dot = LineStore::Dot;
     // XY beam dwell: where a beam stops at a corner or an end point it sits
     // a moment longer and that spot glows hotter. Drawn as a small soft
     // spot added straight into the frame (much cheaper than thousands of
     // round-capped cairo dots).
     void dwell_dots(cairo_t *cr, double unit)
     {
+        auto &dots_ = st_->dots;
         if (dots_.empty()) return;
         cairo_surface_t *s = cairo_get_target(cr);
         if (cairo_surface_get_type(s) != CAIRO_SURFACE_TYPE_IMAGE || cairo_image_surface_get_format(s) != CAIRO_FORMAT_ARGB32) {
@@ -272,6 +351,7 @@ private:
     void queue_dots(const std::vector<Seg2> &segs, Rgb c, double alpha)
     {
         // The beam's hot centre colour, as stroke_set uses.
+        auto &dots_ = st_->dots;
         const float da = float(0.5 * alpha);
         const float r = float(std::min(1.0, c.r * 0.8 + 0.2)) * da, g = float(std::min(1.0, c.g * 0.8 + 0.2)) * da,
                     b = float(std::min(1.0, c.b * 0.8 + 0.2)) * da;
@@ -280,19 +360,7 @@ private:
             dots_.push_back({float(sg.x1), float(sg.y1), r, g, b});
         }
     }
-    struct Set {
-        const std::vector<Seg2> *segs;
-        Rgb c;
-        double alpha;
-    };
-    std::vector<Set> sets_;
-    std::deque<std::vector<Seg2>> singles_;
-    std::vector<Dot> dots_;
-    struct Custom {
-        Seg2 seg;
-        Rgb c;
-        double alpha;
-    };
+    LineStore *st_;
     static void path(cairo_t *cr, const std::vector<Seg2> &segs)
     {
         cairo_new_path(cr);
@@ -325,12 +393,15 @@ private:
             cairo_set_antialias(cr, CAIRO_ANTIALIAS_FAST);
             cairo_set_line_cap(cr, CAIRO_LINE_CAP_BUTT);
             cairo_set_line_join(cr, CAIRO_LINE_JOIN_BEVEL);
-            if (!light) {
+            if (!light && g_wide_halo) {
                 cairo_set_source_rgba(cr, c.r, c.g, c.b, 0.09 * alpha);
                 cairo_set_line_width(cr, unit * 7.0);
                 cairo_stroke_preserve(cr);
             }
-            cairo_set_source_rgba(cr, c.r, c.g, c.b, (light ? 0.26 : 0.2) * alpha);
+            // Without the wide halo the narrow one carries a little more, so the
+            // overall glow is as bright as before.
+            const double inner = light ? 0.26 : (g_wide_halo ? 0.2 : kCrtInnerHalo);
+            cairo_set_source_rgba(cr, c.r, c.g, c.b, inner * alpha);
             cairo_set_line_width(cr, unit * 3.4);
             cairo_stroke_preserve(cr);
             cairo_set_antialias(cr, CAIRO_ANTIALIAS_DEFAULT);
@@ -351,7 +422,8 @@ private:
         // XY beam: the beam's speed is roughly constant, so a long span gets
         // less dwell (thinner, dimmer) and a short one more (thicker, hotter).
         // Corners and end points, where the beam stops, get a hot dot.
-        std::vector<Seg2> cls[3];
+        thread_local std::vector<Seg2> cls[3];  // per worker, reused frame to frame
+        for (auto &c3 : cls) c3.clear();
         for (const auto &sg : segs) cls[beam_class(sg.x1 - sg.x0, sg.y1 - sg.y0, unit)].push_back(sg);
         for (int k = 0; k < 3; ++k) {
             if (cls[k].empty()) continue;
@@ -362,8 +434,6 @@ private:
         }
         cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
     }
-    std::map<int, std::vector<Seg2>> buckets_;
-    std::vector<Custom> custom_;
     double gain_ = 1.0, jx_ = 0.0, jy_ = 0.0;
     bool light_ = false;
     bool backdrop_ = false;
@@ -442,7 +512,8 @@ void text_center(Lines &L, const View &v, const std::string &s, double cx, doubl
 void model(Lines &L, const View &v, const Model &m, double rx, double ry, double rz, double r, double x, double y, double alpha = 1.0,
            int force_color = -1)
 {
-    std::vector<Seg2> segs;
+    static std::vector<Seg2> segs;  // reused: draw is single-threaded
+    segs.clear();
     project(m, rx, ry, rz, r * v.scale, v.X(x), v.Y(y), segs);
     for (const auto &s : segs) L.add(s.x0, s.y0, s.x1, s.y1, force_color >= 0 ? force_color : s.color, alpha);
 }
@@ -576,7 +647,7 @@ void ship(Lines &L, const View &v, const Ship &s, ShipModel which, double t, boo
     // Respawn protection blinks the ship (with motion effects on; the fuse ring shows it either way).
     if (blink && !blink_on(t, 0.2, 0.12)) return;
     wrapped(v, s.pos.x, s.pos.y, 60, [&](double x, double y) {
-        model(L, v, ship_model(which), 0, 0, s.angle, kShipRadius * 1.15, x, y, speed_alpha(length(s.vel), 0.88, 300.0));
+        model(L, v, ship_model(which), 0, 0, s.angle, kShipDrawScale, x, y, speed_alpha(length(s.vel), 0.88, 300.0));
         plume(L, v, s, x, y, t, motion);
     });
 }
@@ -1192,7 +1263,7 @@ void banner(Lines &L, const View &v, const Game &g, double t, bool tips)
         if (g.tip() == 2) {
             text_center(L, v, "GOLD CRATE: EXTRA SHIP", cx, v.h - 130, 18, kYellow, a);
         } else {
-            text_center(L, v, "BONUS CRATE: +500 AND FULL SHIELD", cx, v.h - 130, 16, kCyan, a);
+            text_center(L, v, "BONUS CRATE: +500 AND HALF A SHIELD", cx, v.h - 130, 16, kCyan, a);
         }
     }
 }
@@ -1209,7 +1280,15 @@ void popups(Lines &L, const View &v, const Game &g)
             text_center(L, v, "COMBO X" + score_text(p.chain) + "  +" + score_text(p.value), p.pos.x, p.pos.y - 8, 16 * pop, kYellow, a);
             break;
         case PopupKind::Crate: text_center(L, v, "+" + score_text(p.value), p.pos.x, p.pos.y - 6, 15 * pop, kRed, a); break;
-        case PopupKind::Life: text_center(L, v, "1UP", p.pos.x, p.pos.y - 8, 24 * pop, kYellow, a); break;
+        case PopupKind::Life:
+            if (p.value > 0) {
+                // An extra ship earned with every slot full: paid as points, and said so.
+                text_center(L, v, "SHIPS FULL", p.pos.x, p.pos.y - 26, 13 * pop, kYellow, a);
+                text_center(L, v, "+" + score_text(p.value), p.pos.x, p.pos.y - 6, 17 * pop, kYellow, a);
+            } else {
+                text_center(L, v, "1UP", p.pos.x, p.pos.y - 8, 24 * pop, kYellow, a);
+            }
+            break;
         }
     }
 }
@@ -1312,6 +1391,15 @@ void gate(Lines &L, const View &v, const Gate &gt, double t)
 
 // Mothership parts. The core turns with its pods; the pods carry the shape
 // they peel off into; struts tie each pod to the rim.
+// The game drawn between two steps, built into one kept buffer each frame.
+const Game &lerp_frame(const Game &g, double alpha)
+{
+    static std::unique_ptr<Game> buf;
+    if (!buf) buf = std::make_unique<Game>(g);
+    g.interpolate_into(*buf, alpha);
+    return *buf;
+}
+
 void boss_part(Lines &L, const View &v, const Game &g, const Enemy &e, double x, double y, double t, double alpha)
 {
     const int flash = e.flash > 0 ? int(kWhite) : -1;
@@ -1833,16 +1921,10 @@ void draw_game(cairo_t *cr, int wpx, int hpx, const Game &g, const DrawOptions &
                 return;
             }
             telegraph(L, vw, g, e, x, y, opt.time);
+            // Flat shapes rock rather than turn edge-on, so they stay readable
+            // (the hit shapes use the same pose: hitshape.cpp).
             double rx = e.rx, ry = e.ry;
-            // Flat shapes rock rather than turn edge-on, so they stay readable.
-            if (e.kind == Kind::Hex || e.kind == Kind::Spiker || e.kind == Kind::Shard || e.kind == Kind::Gyro ||
-                e.kind == Kind::Dart) {
-                rx = std::sin(e.rx) * 0.5;
-                ry = std::sin(e.ry) * 0.5;
-            } else if (e.kind == Kind::Frame) {
-                rx = std::sin(e.rx) * 1.0;
-                ry = std::sin(e.ry) * 1.0;
-            }
+            enemy_pose(e, &rx, &ry);
             model(L, vw, enemy_model(e.kind), rx, ry, e.rz, e.radius, x, y, alpha, life_crate ? int(kYellow) : (e.flash > 0 ? int(kWhite) : -1));
             if (life_crate) {
                 // The rare gold crate: a turning dashed ring and a 1UP tag.
@@ -1958,9 +2040,9 @@ void dim(cairo_t *cr, int wpx, int hpx, double a)
     cairo_fill(cr);
 }
 
-void menu_row(Lines &L, const View &v, const std::string &label, double cx, double y, double size, bool selected, double t)
+void menu_row(Lines &L, const View &v, const std::string &label, double cx, double y, double size, bool selected, double t, double dim = 1.0)
 {
-    text_center(L, v, label, cx, y, size, selected ? kYellow : kCyan, selected ? 1.0 : 0.7);
+    text_center(L, v, label, cx, y, size, selected ? kYellow : kCyan, (selected ? 1.0 : 0.7) * dim);
     if (selected) {
         const double w = text_width(label, size) * 0.5 + 26;
         const double bob = std::sin(t * 6.0) * 3.0;
@@ -2467,18 +2549,21 @@ void options_screen(cairo_t *cr, int wpx, int hpx, const App &app, const DrawOpt
     for (size_t i = 0; i < items.size(); ++i) {
         const TitleItem it = items[i];
         const bool sel = int(i) == app.option_index();
-        menu_row(L, v, app.label(it), v.w * 0.5, y, 24, sel, opt.time);
-        if (it == TitleItem::Music || it == TitleItem::Sfx) {
-            // A ten-step level meter under the row.
+        // The volume rows grey out while SOUND is off (they only matter with it on).
+        const bool volume = it == TitleItem::Music || it == TitleItem::Sfx;
+        const bool muted = volume && !app.sound_on();
+        menu_row(L, v, app.label(it), v.w * 0.5, y, 24, sel, opt.time, muted ? 0.45 : 1.0);
+        if (volume) {
+            // A ten-step level meter under the row, clear of the text at every size.
             const int lv = it == TitleItem::Music ? app.music_volume() : app.sfx_volume();
-            const double bw = 240, x0 = v.w * 0.5 - bw * 0.5, by = y + 34;
+            const double bw = 240, x0 = v.w * 0.5 - bw * 0.5, by = y + 42;
             for (int k = 0; k < 10; ++k) {
                 const double x = x0 + k * bw / 10.0 + 3;
-                const bool on = k < lv;
-                L.add(v.X(x), v.Y(by), v.X(x + bw / 10.0 - 6), v.Y(by), on ? (k >= 8 ? kOrange : kGreen) : kBlue, on ? 0.9 : 0.35);
+                const bool on = k < lv && !muted;
+                L.add(v.X(x), v.Y(by), v.X(x + bw / 10.0 - 6), v.Y(by), on ? (k >= 8 ? kOrange : kGreen) : kBlue, on ? 0.9 : (muted ? 0.2 : 0.35));
                 if (on) L.add(v.X(x), v.Y(by - 3), v.X(x + bw / 10.0 - 6), v.Y(by - 3), k >= 8 ? kOrange : kGreen, 0.6);
             }
-            y += 20;
+            y += 26;
         }
         y += items.size() > 8 ? 48 : 58;  // ten rows still clear the hint line
     }
@@ -2488,8 +2573,8 @@ void options_screen(cairo_t *cr, int wpx, int hpx, const App &app, const DrawOpt
     case TitleItem::Effects: hint = "SCREEN SHAKE, FLICKER, JITTER AND CAMERA PUNCH"; break;
     case TitleItem::Beam: hint = "XY: HOT CORNERS AND DIMMER LONG SPANS   FLAT: EVEN LINES"; break;
     case TitleItem::Sound: hint = "ALL SOUND ON OR OFF"; break;
-    case TitleItem::Music: hint = "CHIP MUSIC THAT FOLLOWS THE FIGHT (NEEDS SOUND ON)"; break;
-    case TitleItem::Sfx: hint = "EFFECTS, ENGINE AND SHIELD (NEEDS SOUND ON)"; break;
+    case TitleItem::Music: hint = app.sound_on() ? "CHIP MUSIC THAT FOLLOWS THE FIGHT" : "CHIP MUSIC THAT FOLLOWS THE FIGHT (TURN SOUND ON FIRST)"; break;
+    case TitleItem::Sfx: hint = app.sound_on() ? "EFFECTS, ENGINE AND SHIELD" : "EFFECTS, ENGINE AND SHIELD (TURN SOUND ON FIRST)"; break;
     case TitleItem::Threat: hint = "CHEVRONS FOR SHOTS ABOUT TO HIT, BRACKETS ON WHAT YOU AIM AT"; break;
     case TitleItem::Steering: hint = "ROTATE: TURN LEFT / RIGHT    POINT: THE SHIP FACES THE STICK"; break;
     case TitleItem::Fullscreen: hint = "FULLSCREEN OR A WINDOW (F11 ON A KEYBOARD)"; break;
@@ -2531,6 +2616,12 @@ void overlay_text(cairo_t *cr, int wpx, int hpx, const App &app, const DrawOptio
     Lines L;
     const Game *g = app.game();
     switch (app.screen()) {
+    case Screen::Play:
+        if (app.resume_hold() > 0.0) {
+            // Back from pause: the field holds still a moment under a READY.
+            text_center(L, v, "READY", v.w * 0.5, 330, 48, kYellow, blink_a(opt.time, 0.3, 0.18, 0.5));
+        }
+        break;
     case Screen::Pause: {
         // A dark framed panel keeps the playfield (and the parked ship) out of the menu text.
         const double px0 = v.w * 0.5 - 270, px1 = v.w * 0.5 + 270, py0 = 222, py1 = 400 + (kPauseItems - 1) * 52 + 46;
@@ -2673,6 +2764,8 @@ void draw_app(cairo_t *cr, int wpx, int hpx, const App &app, const DrawOptions &
     opt.threat = app.threat_hud();
     g_beam = opt.beam;
     g_motion = opt.motion;
+    static const bool crt_halo = std::getenv("LUNDUKE_SPACE_CRT_HALO") != nullptr;  // for A/B checks
+    g_wide_halo = app.display() == DisplayMode::Vector || crt_halo;
     use_theme(0);
     opt.tips = app.screen() != Screen::Demo;
     cairo_save(cr);
@@ -2687,7 +2780,7 @@ void draw_app(cairo_t *cr, int wpx, int hpx, const App &app, const DrawOptions &
     case Screen::Ending: story_screen(cr, wpx, hpx, app, opt, true); break;
     case Screen::Demo:
         if (app.demo()) {
-            if (opt.lerp < 1.0 && app.game_advanced()) draw_game(cr, wpx, hpx, app.demo()->interpolated(opt.lerp), opt, true);
+            if (opt.lerp < 1.0 && app.game_advanced()) draw_game(cr, wpx, hpx, lerp_frame(*app.demo(), opt.lerp), opt, true);
             else draw_game(cr, wpx, hpx, *app.demo(), opt, true);
             demo_captions(cr, wpx, hpx, *app.demo(), opt);
         }
@@ -2701,7 +2794,7 @@ void draw_app(cairo_t *cr, int wpx, int hpx, const App &app, const DrawOptions &
             break;
         }
         if (app.game()) {
-            if (opt.lerp < 1.0 && app.game_advanced()) draw_game(cr, wpx, hpx, app.game()->interpolated(opt.lerp), opt, true);
+            if (opt.lerp < 1.0 && app.game_advanced()) draw_game(cr, wpx, hpx, lerp_frame(*app.game(), opt.lerp), opt, true);
             else draw_game(cr, wpx, hpx, *app.game(), opt, true);
         }
         if (app.screen() == Screen::Pause) dim(cr, wpx, hpx, 0.62);
