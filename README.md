@@ -12,21 +12,25 @@ Steam Deck (Linux x86_64 with a Steam Input layout).
 
 ## Play
 
-Fly one ship, the Kestrel. Rotate, thrust with inertia, fire, and raise the shield. Everything wraps
-around the screen edges. Big Cubes and Frames split into two smaller ones,
+Fly one ship, the Kestrel. Rotate, thrust with inertia, fire, and raise the shield. You, your shots
+and the enemies wrap around the screen edges; enemy shots do not (one that leaves the screen is
+gone, so nothing comes back in from the far edge unseen). Hits go by the drawn shapes, not circles. Big Cubes and Frames split into two smaller ones,
 Spikers shatter into three hunting Shards, Hexes release two Darts, Gyros
 curve, Prisms shoot back, and a Crate sometimes drifts across for 500 points
-and half a shield. Each wave adds enemies and speed. Extra ships at 20,000,
-50,000 and 100,000 points, then every 35,000, up to six in reserve; the
+and half a shield. Each wave adds enemies and speed. Extra ships at 30,000,
+100,000 and 200,000 points, then every 150,000, up to six in reserve (one
+earned with every slot full pays 5,000 points instead: SHIPS FULL); the
 shield recharges slowly, so it is for the moment, not the whole wave.
 Scores are kept in a local top-ten table.
 
 Scoring extras, all built on the same verbs (turn, thrust, fire, shield):
 
 - **Graze**: fly close past an enemy or a hostile bullet without touching it
-  for +200: once per bullet, and an enemy pays again two seconds later if
-  you are still shaving it. No graze while shielded or just respawned, and
-  none for pieces of a split, hunters or crates.
+  for +200: once per bullet; an enemy you keep shaving pays again two
+  seconds later at half, then a quarter, and then no more. No graze while
+  shielded or just respawned, and none for pieces of a split, hunters or
+  crates. Hang back without a kill for 20 seconds and grazes and crates
+  stop, and hunting Darts warp in until you fight.
 - **Split combo**: when Cubes and Frames split, shoot both pieces within 1.6
   seconds for a combo bonus (50 x chain). Chain the combos within 4 seconds
   and the chain grows, up to x5.
@@ -65,9 +69,13 @@ Scoring extras, all built on the same verbs (turn, thrust, fire, shield):
   pips, hostiles left and the mode's readout (hit rate, time left, course or
   mothership count). The shield gauge is a lattice bar. A new high score is
   signed on a console in front of the parked Kestrel.
-- **Gold crate**: from wave 3, 6% of crates (rising to 15%) are gold and gives an extra
-  ship (or 1000 points at the ship cap). A fuse ring around a fresh ship
+- **Gold crate**: from wave 3, 4% of crates (rising to 8%) are gold and give an extra
+  ship (or 5,000 points at the ship cap). A fuse ring around a fresh ship
   shows how long the respawn protection lasts.
+- **Respawn**: a new ship waits for the centre to clear; after 2.5 seconds
+  it comes in at the clearest spot instead, with longer protection if even
+  that is crowded, and the protection does not run out while it still
+  overlaps anything. After RESUME the field holds for a moment under READY.
 
 | Action | Keyboard | Gamepad / Steam Deck |
 | --- | --- | --- |
@@ -78,10 +86,11 @@ Scoring extras, all built on the same verbs (turn, thrust, fire, shield):
 | Pause | Esc, P | Menu (Start) |
 | Sound on/off | M | OPTIONS |
 | Display (Vector / CRT Color TV / CRT B&W TV) | C (in menus) | Y (in menus), or OPTIONS |
-| Shake and flicker on/off | F | OPTIONS |
+| Shake and flicker on/off | F (in menus) | OPTIONS |
 | Beam look (XY / flat) | | OPTIONS |
 | Music and effects volume | | OPTIONS |
-| Fullscreen | F11 | OPTIONS |
+| Fullscreen (remembered) | F11 | OPTIONS |
+| Menus with a mouse | Wheel to choose, left button to select, right button for back | |
 | Threat HUD (incoming-shot chevrons, aim brackets) on/off | | OPTIONS (on by default) |
 | Steering: ROTATE (default) or POINT (the ship faces the stick) | | OPTIONS |
 
@@ -89,7 +98,7 @@ Every connected gamepad works at once (a docked Steam Deck with a pad
 plugged in, say), and the CONTROLS screen and prompts name the buttons of
 the pad pressed last: Xbox, PlayStation (CROSS, CIRCLE...), Switch or Steam
 Deck. The left stick has a round dead zone; it thrusts only when pushed
-within 30 degrees of straight up. The game pauses itself when the window
+within 45 degrees of straight up. The game pauses itself when the window
 loses focus, is hidden or covered (the Steam overlay), when a pad is
 unplugged, and after a suspend.
 
@@ -134,7 +143,7 @@ Look: phosphor afterglow trails, screen shake and line debris on explosions,
 impact sparks, a crackling shield when it runs low, a hyperspace starfield
 between waves, subtle per-object intensity flicker, beam jitter and brighter
 fast movers, and a colour-cycling title. For accessibility the **Shake /
-flicker** option (F, or OPTIONS) turns off screen shake, flicker,
+flicker** option (F in the menus, or OPTIONS) turns off screen shake, flicker,
 beam jitter, the crackle flashing and the CRT brightness flicker. The
 afterglow stays because it is a fade, not a flash. The choice is saved.
 
