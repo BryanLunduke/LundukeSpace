@@ -30,6 +30,15 @@ namespace space {
 namespace {
 constexpr double kPi = 3.14159265358979323846;
 
+// Per-worker line scratch, reused frame to frame. Indexed by the pool's worker
+// id (0 is the calling thread); a plain array rather than thread_local, which
+// would need __cxa_thread_atexit (missing from the Windows runtime under Wine).
+struct LineScratch {
+    std::vector<Seg2> mine;     // one band's segments
+    std::vector<Seg2> cls[3];   // XY beam dwell classes
+};
+LineScratch g_line_scratch[kMaxParallel];
+
 struct Rgb {
     double r, g, b;
 };
@@ -272,27 +281,28 @@ public:
             unsigned char *data = cairo_image_surface_get_data(s);
             const int stride = cairo_image_surface_get_stride(s);
             const double pad = unit * (glow && !light_ ? 4.0 : 2.0) + 2.0;
-            parallel_for(bands, [&](int b) {
+            parallel_for_worker(bands, [&](int b, int worker) {
+                LineScratch &ws = g_line_scratch[worker];
                 const int y0 = int(std::lround(double(H) * b / bands)), y1 = int(std::lround(double(H) * (b + 1) / bands));
                 cairo_surface_t *bs = cairo_image_surface_create_for_data(data + size_t(y0) * size_t(stride), CAIRO_FORMAT_ARGB32, W, y1 - y0, stride);
                 cairo_t *c = cairo_create(bs);
                 cairo_translate(c, m.x0, m.y0 - y0);
                 const double lo = y0 - m.y0 - pad, hi = y1 - m.y0 + pad;
-                thread_local std::vector<Seg2> mine;  // reused frame to frame on each worker
+                std::vector<Seg2> &mine = ws.mine;
                 for (const auto &st : sets_) {
                     mine.clear();
                     for (const auto &sg : *st.segs) {
                         if (std::max(sg.y0, sg.y1) < lo || std::min(sg.y0, sg.y1) > hi) continue;
                         mine.push_back(sg);
                     }
-                    if (!mine.empty()) stroke_set(c, mine, st.c, st.alpha, unit, glow, light_, backdrop_);
+                    if (!mine.empty()) stroke_set(c, mine, ws, st.c, st.alpha, unit, glow, light_, backdrop_);
                 }
                 cairo_destroy(c);
                 cairo_surface_destroy(bs);
             });
             cairo_surface_mark_dirty(s);
         } else {
-            for (const auto &st : sets_) stroke_set(cr, *st.segs, st.c, st.alpha, unit, glow, light_, backdrop_);
+            for (const auto &st : sets_) stroke_set(cr, *st.segs, g_line_scratch[0], st.c, st.alpha, unit, glow, light_, backdrop_);
         }
         for (int key : st_->used) st_->buckets[key].clear();
         st_->used.clear();
@@ -369,7 +379,7 @@ private:
             cairo_line_to(cr, s.x1, s.y1);
         }
     }
-    static void stroke_set(cairo_t *cr, const std::vector<Seg2> &segs, Rgb c, double alpha, double unit, bool glow, bool light,
+    static void stroke_set(cairo_t *cr, const std::vector<Seg2> &segs, LineScratch &ws, Rgb c, double alpha, double unit, bool glow, bool light,
                            bool backdrop = false)
     {
         path(cr, segs);
@@ -422,7 +432,7 @@ private:
         // XY beam: the beam's speed is roughly constant, so a long span gets
         // less dwell (thinner, dimmer) and a short one more (thicker, hotter).
         // Corners and end points, where the beam stops, get a hot dot.
-        thread_local std::vector<Seg2> cls[3];  // per worker, reused frame to frame
+        std::vector<Seg2> (&cls)[3] = ws.cls;  // this worker's, reused frame to frame
         for (auto &c3 : cls) c3.clear();
         for (const auto &sg : segs) cls[beam_class(sg.x1 - sg.x0, sg.y1 - sg.y0, unit)].push_back(sg);
         for (int k = 0; k < 3; ++k) {

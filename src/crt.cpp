@@ -120,7 +120,7 @@ public:
         }
 #endif
         if (n == 0) n = 2;
-        if (n > 8) n = 8;
+        if (n > unsigned(kMaxParallel)) n = unsigned(kMaxParallel);
         workers_ = int(n) - 1;
         for (int i = 0; i < workers_; ++i) threads_.emplace_back([this, i]() { loop(i + 1); });
     }
@@ -943,6 +943,11 @@ int parallel_size() { return pool().size(); }
 void parallel_for(int tasks, const std::function<void(int)> &fn)
 {
     pool().run(tasks, [&](int t, int) { fn(t); });
+}
+
+void parallel_for_worker(int tasks, const std::function<void(int, int)> &fn)
+{
+    pool().run(tasks, fn);
 }
 
 }  // namespace space

@@ -41,7 +41,14 @@ void crt_apply(std::uint8_t *data, int stride, int width, int height, DisplayMod
 
 // The CRT worker pool, shared with the line renderer: run fn(i) for i in
 // [0, tasks) across the pool (the caller's thread joins in).
+// parallel_for_worker also passes the worker index, in [0, parallel_size()),
+// 0 being the caller's thread, so callers can keep per-worker scratch in a
+// plain array of kMaxParallel instead of thread_local (thread_local objects
+// with destructors need __cxa_thread_atexit, which the Windows runtime under
+// Wine does not provide).
+constexpr int kMaxParallel = 8;
 int parallel_size();
 void parallel_for(int tasks, const std::function<void(int)> &fn);
+void parallel_for_worker(int tasks, const std::function<void(int, int)> &fn);
 
 }  // namespace space
