@@ -1,3 +1,27 @@
+lunduke-space (0.1.1-1) unstable; urgency=medium
+
+  * New upstream release 0.1.1: the December fixes (PR #7), 6 commits since
+    0.1.0.
+  * Gameplay: hits follow the drawn outlines instead of circles, a short fire
+    press buffer, respawns find a clear spot and hold the shield until the
+    player moves, graze limits, enemy shots no longer wrap across the torus
+    edge, extra ships at 30k/100k/200k then every 150k (SHIPS FULL pays
+    5,000), and named balance constants.
+  * Platform: settings are saved atomically, fullscreen is remembered, a
+    damaged high-score file is set aside as .bad, the frame pacer locks to
+    vsync at 59.94/60/30 Hz, a short READY hold after resuming, mouse and F
+    work in menus, and the vector font gains an '&' glyph.
+  * Rendering: per-frame buffers are reused (about 2,200 allocations per busy
+    frame down to about 80), the CRT worker pool is capped by CPU affinity,
+    and the wide halo pass is skipped in CRT modes.
+  * Wine: the per-worker line scratch no longer uses thread_local, which
+    fixes the hang on exit under Wine.
+  * Tests and README updated for the December fixes.
+  * packaging/build-deb.sh now takes the version from debian/changelog
+    instead of hard-coding it.
+
+ -- LCOS <lcos@lunduke.com>  Wed, 09 Dec 2026 23:05:00 -0600
+
 lunduke-space (0.1.0-1) unstable; urgency=medium
 
   * Initial package for LCOS 1.1.

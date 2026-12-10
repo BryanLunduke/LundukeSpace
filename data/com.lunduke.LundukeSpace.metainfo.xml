@@ -28,6 +28,11 @@
     <content_attribute id="violence-cartoon">mild</content_attribute>
   </content_rating>
   <releases>
+    <release version="0.1.1" date="2026-12-09">
+      <description>
+        <p>December fixes: hits follow the drawn outlines, fair respawns, graze limits, tunable balance; atomic settings saves, fullscreen remembered, damaged score files set aside, 59.94 Hz frame lock; faster rendering with reused per-frame buffers; and a fix for the hang on exit under Wine.</p>
+      </description>
+    </release>
     <release version="0.1.0" date="2026-12-01"/>
   </releases>
 </component>
