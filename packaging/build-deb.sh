@@ -1,33 +1,39 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Build lunduke-space_0.1.0-1_amd64.deb into packaging/debs/ (repo-local),
+# Build lunduke-space_<version>_amd64.deb into packaging/debs/ (repo-local),
 # the same way Lunduke City 2 builds its LCOS package.
 # Does NOT seed an LCOS live image (that is done by hand).
 #
-# Upstream stays 0.1.0 (meson.build, AppStream <release>, --version).
-# The Debian package version is 0.1.0-1 (debian/changelog), non-native.
+# debian/changelog is the source of truth for the version: the package
+# version (for example 0.1.1-1) and the upstream version (0.1.1) are read
+# from its top entry. meson.build and the newest AppStream <release> have
+# to name the same upstream version.
 set -eu
 
 ROOT="$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
+deb_ver=$(dpkg-parsechangelog -S Version)
+# Upstream version: drop an epoch (N:) and the Debian revision (last -N).
+upstream_ver=${deb_ver#*:}
+case "$upstream_ver" in
+  *-*) upstream_ver=${upstream_ver%-*} ;;
+esac
+if [ -z "$upstream_ver" ]; then
+  echo "packaging/build-deb.sh: cannot read a version from debian/changelog" >&2
+  exit 1
+fi
+
 # Same check as the other LCOS apps: meson upstream version and the
 # debian/changelog package version have to name this release.
-UPSTREAM=0.1.0
-meson_ver=$(sed -n "s/^  version: '\\(.*\\)',/\\1/p" meson.build | head -n 1)
-if [ "$meson_ver" != "$UPSTREAM" ]; then
-  echo "packaging/build-deb.sh: meson.build version is '$meson_ver', want $UPSTREAM" >&2
+meson_ver=$(sed -n "s/^  version: '\(.*\)',/\1/p" meson.build | head -n 1)
+if [ "$meson_ver" != "$upstream_ver" ]; then
+  echo "packaging/build-deb.sh: meson.build version is '$meson_ver', but debian/changelog is $deb_ver (upstream $upstream_ver)" >&2
   exit 1
 fi
 
-deb_ver=$(dpkg-parsechangelog -S Version)
-if [ "$deb_ver" != "${UPSTREAM}-1" ]; then
-  echo "packaging/build-deb.sh: debian/changelog version is '$deb_ver', want ${UPSTREAM}-1" >&2
-  exit 1
-fi
-
-if ! grep -q "<release version=\"${UPSTREAM}\"" data/com.lunduke.LundukeSpace.metainfo.xml; then
-  echo "packaging/build-deb.sh: metainfo has no <release version=\"${UPSTREAM}\">" >&2
+if ! grep -q "<release version=\"${upstream_ver}\"" data/com.lunduke.LundukeSpace.metainfo.xml; then
+  echo "packaging/build-deb.sh: metainfo has no <release version=\"${upstream_ver}\">" >&2
   exit 1
 fi
 
