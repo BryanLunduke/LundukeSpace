@@ -387,12 +387,12 @@ inline constexpr long kExtraLifeEvery = 150000;
 // targets, not a wall of shots. The core fires every kCoreShieldedGap seconds
 // behind its shield and kCoreExposedGap once open, times kCoreSectorSlow for
 // sectors 1, 2 and 3+; its open fan is at most kCoreFanMax shots.
-inline constexpr double kPodFireGap[3] = {5.2, 4.4, 3.8};
+inline constexpr double kPodFireGap[3] = {5.2, 5.2, 5.4};  // sectors 2 and 3+ eased (B1)
 inline constexpr int kPodFireFull = 4;
 inline constexpr double kPodFirstShot = 2.0;  // seconds after arrival before the first pod fires
 inline constexpr double kCoreShieldedGap = 3.6;
 inline constexpr double kCoreExposedGap = 2.4;
-inline constexpr double kCoreSectorSlow[3] = {1.5, 1.3, 1.1};
+inline constexpr double kCoreSectorSlow[3] = {1.5, 1.45, 1.3};  // sectors 2 and 3+ eased (B1)
 inline constexpr int kCoreFanMax = 6;
 inline constexpr int kFirstCoreFan = 4;  // the first mothership's open fan (then 4 + sector, to kCoreFanMax)
 // Core shots leave the muzzle at kLaunchSpeed of full speed and reach it over
@@ -402,7 +402,7 @@ inline constexpr double kLaunchTime = 0.4;
 inline constexpr double kLaunchSpeed = 0.45;
 // Pod shot speed as a share of the sector's shot speed, sectors 1..4 (then 1):
 // the shielded phase was where most mothership deaths came from.
-inline constexpr double kPodShotSpeed[4] = {0.65, 0.8, 0.86, 0.92};
+inline constexpr double kPodShotSpeed[4] = {0.65, 0.72, 0.78, 0.84};  // sectors 2-4 eased (B1)
 // Within a sector the waves climb toward the mothership: enemy speed is
 // multiplied, and the Prism fire gap divided, by kSectorRamp[wave in sector - 1],
 // so the waves before a boss lead up to it instead of a flat run and a wall.

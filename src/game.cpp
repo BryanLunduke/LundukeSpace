@@ -53,8 +53,14 @@ WavePlan wave_plan(int wave)
     // One slow-firing Prism from kFirstPrismWave, so the first boss is not the first shot fired
     // and waves 2-4 climb instead of sitting flat.
     p.prisms = w >= kFirstPrismWave ? std::min(3, 1 + (w - 3 > 0 ? (w - 3) / 3 : 0)) : 0;
+    // More pressure early (P1): waves 3-4 get a second Prism.
+    if (w == 3 || w == 4) p.prisms = std::max(p.prisms, 2);
     p.speed = std::min(2.0, 1.0 + 0.06 * (w - 1));
     p.prism_fire = std::max(1.2, 4.4 - 0.15 * (w - 3));  // was 4.0 - 0.2 (w - 6) (LS-04, LS-05)
+    if (w == 3 || w == 4) p.prism_fire *= 0.85;  // waves 3-4: the Prisms fire a little sooner (P1)
+    // The wave just before a mothership (from sector 2) presses harder: its
+    // Prisms fire sooner (B1). Counts are left alone so totals never drop.
+    if (wave_in_sector(w) == kWavesPerSector - 1 && sector_of(w) >= 2) p.prism_fire = std::max(1.0, p.prism_fire * 0.8);
     p.crate_chance = w >= 2 ? std::min(0.05, 0.012 + 0.004 * (w - 2)) : 0.0;
     static_assert(sizeof(kSectorRamp) / sizeof(kSectorRamp[0]) == kWavesPerSector, "one ramp step per wave in a sector");
     const double ramp = kSectorRamp[wave_in_sector(w) - 1];

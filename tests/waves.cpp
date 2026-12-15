@@ -22,7 +22,7 @@ TEST(new_enemy_each_early_wave)
     CHECK(wave_plan(4).gyros == 0 && wave_plan(5).gyros > 0);
     CHECK(wave_plan(kFirstPrismWave - 1).prisms == 0 && wave_plan(kFirstPrismWave).prisms == 1);  // one slow Prism well before the first boss
     CHECK(wave_plan(kFirstPrismWave).prism_fire > 4.0);  // the first Prism is slow
-    CHECK(wave_plan(3).prism_fire > 3.5);
+    CHECK(wave_plan(3).prism_fire > 3.0);  // waves 3-4 fire a little sooner now (P1)
 }
 
 TEST(difficulty_never_eases)
@@ -148,6 +148,15 @@ TEST(resize_keeps_things_inside)
     g.resize(1600, 900);
     for (const auto &e : g.enemies()) CHECK(e.pos.x >= 0 && e.pos.x < 1600);
     CHECK(g.world_w() == 1600);
+}
+
+TEST(early_waves_and_pre_boss_waves_add_pressure)
+{
+    CHECK(wave_plan(3).prisms == 2 && wave_plan(4).prisms == 2);  // P1: a second Prism in waves 3-4
+    CHECK(wave_plan(3).prism_fire < wave_plan(2).prism_fire);
+    CHECK(wave_plan(9).prism_fire < wave_plan(8).prism_fire * 0.85);    // the wave before boss 2 fires sooner
+    CHECK(wave_plan(14).prism_fire < wave_plan(13).prism_fire * 0.85);  // before boss 3
+    CHECK(wave_plan(19).prism_fire < wave_plan(18).prism_fire);
 }
 
 TEST_MAIN()
