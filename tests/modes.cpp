@@ -317,4 +317,45 @@ TEST(story_ending_and_entry_screens_draw)
     cairo_surface_destroy(t);
 }
 
+// Dec 14 test pass, group 4 (B2, B3, B5).
+TEST(score_attack_lost_ship_costs_time)
+{
+    Game g(1440, 900, 31);
+    g.begin(GameMode::ScoreAttack);
+    for (int i = 0; i < 60 && g.phase() != Phase::Playing; ++i) g.step(Input{});
+    g.set_lives(3);
+    const double before = g.attack_left();
+    g.lose_ship();
+    CHECK(std::abs((before - g.attack_left()) - kAttackDeathPenalty) < 0.1);
+    Game e(1440, 900, 31);
+    e.begin(GameMode::Endless);
+    for (int i = 0; i < 60 && e.phase() != Phase::Playing; ++i) e.step(Input{});
+    e.set_lives(3);
+    e.lose_ship();
+    CHECK(e.lives() == 2);
+}
+
+TEST(challenge_modes_start_with_fewer_ships_and_press_harder)
+{
+    Game a(1440, 900, 31);
+    a.begin(GameMode::Gauntlet);
+    CHECK(a.lives() == kGauntletLives);
+    CHECK(kGauntletLives < kStartLives);
+    CHECK(a.mode_fire_scale() < 1.0 && a.mode_shot_scale() > 1.0);
+    Game b(1440, 900, 31);
+    b.begin(GameMode::BossRush);
+    CHECK(b.lives() == kBossRushLives);
+    CHECK(kBossRushLives < 5);
+    CHECK(b.mode_fire_scale() < 1.0 && b.mode_shot_scale() > 1.0);
+    b.set_lives(2);
+    b.add_score(kExtraLifeFirst[2] + 1);
+    CHECK(b.lives() == 2);  // no score ships in Boss Rush either
+    for (GameMode m : {GameMode::Endless, GameMode::ScoreAttack}) {
+        Game g(1440, 900, 31);
+        g.begin(m);
+        CHECK(g.mode_fire_scale() == 1.0 && g.mode_shot_scale() == 1.0);
+        CHECK(g.lives() == kStartLives);
+    }
+}
+
 TEST_MAIN()

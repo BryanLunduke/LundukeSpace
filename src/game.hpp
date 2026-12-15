@@ -64,8 +64,9 @@ const char *mode_id(GameMode m);     // "endless", "attack", "gauntlet", "bossru
 const char *mode_blurb(GameMode m);  // one line for the menu
 GameMode parse_mode(const std::string &id);
 GameMode cycle_mode(GameMode m, int dir);
-constexpr double kAttackTime = 180.0;     // score attack: three minutes...
-constexpr double kAttackWaveTime = 10.0;  // ...plus ten seconds per wave cleared
+constexpr double kAttackTime = 150.0;     // score attack: two and a half minutes (was 180, B2)...
+constexpr double kAttackWaveTime = 8.0;   // ...plus eight seconds per wave cleared (was 10, B2)
+constexpr double kAttackDeathPenalty = 15.0;  // score attack: each ship lost costs this many seconds (B2)
 constexpr int kGauntletWaves = 10;        // gauntlet: waves 1-10, two motherships
 constexpr int kBossRushBosses = 4;        // boss rush: the first four motherships back to back
 int mode_first_wave(GameMode m);
@@ -380,6 +381,7 @@ constexpr double kSlowFactor = 0.3;
 inline constexpr double kSlowTime = 0.9;  // real seconds
 
 inline constexpr int kStartLives = 3;
+inline constexpr int kGauntletLives = 1;  // Gauntlet starts with fewer ships (B3)
 inline constexpr int kMaxLives = 6;
 // Extra ships at 30,000, 100,000 and 200,000, then every kExtraLifeEvery
 // (was 20k/50k/100k + 35k: ten extra ships a run for an average player).
@@ -419,7 +421,10 @@ inline constexpr long kLifeAtCapPoints = 5000;
 inline constexpr bool kGauntletScoreLives = false;
 // The score counter stops here (nine digits, as the table stores).
 inline constexpr long kMaxScore = 999999999L;
-inline constexpr int kBossRushLives = 5;  // Boss Rush starts with more ships, no waves to earn them (LS-05)
+inline constexpr int kBossRushLives = 3;  // was 5 (B3: Boss Rush was won by almost every shield user)
+// Gauntlet and Boss Rush: shooters fire this much sooner and shots fly this much faster (B3).
+inline constexpr double kModeFireGap = 0.75;
+inline constexpr double kModeShotSpeed = 1.12;
 inline constexpr int kMaxPlayerBullets = 5;
 inline constexpr double kShipRadius = 14.0;
 
@@ -535,6 +540,9 @@ public:
     long shots() const { return shots_; }
     double play_time() const { return play_time_; }
     double lurk_time() const { return lurk_t_; }      // seconds in play since the last kill
+    // Mode pressure for Gauntlet and Boss Rush (B3): 1 in Endless and Score Attack.
+    double mode_fire_scale() const;
+    double mode_shot_scale() const;
     bool lurking() const { return lurk_t_ >= kLurkTime; }
     void resize(double w, double h);
 

@@ -264,9 +264,10 @@ long accuracy_bonus(long shots, long hits)
 {
     if (shots < 8) return 0;
     const int pct = accuracy_percent(shots, hits);
-    if (pct >= 80) return 1000;
-    if (pct >= 65) return 500;
-    if (pct >= 50) return 250;
+    // Lower tiers (was 50/65/80, B5): bots and players sit around 41-57%.
+    if (pct >= 75) return 1000;
+    if (pct >= 60) return 500;
+    if (pct >= 45) return 250;
     return 0;
 }
 
@@ -355,7 +356,8 @@ void Game::begin(GameMode m)
     won_ = time_up_ = false;
     bosses_down_ = waves_cleared_ = 0;
     attack_left_ = m == GameMode::ScoreAttack ? kAttackTime : 0.0;
-    if (m == GameMode::BossRush) lives_ = std::max(lives_, kBossRushLives);
+    if (m == GameMode::BossRush) lives_ = kBossRushLives;
+    if (m == GameMode::Gauntlet) lives_ = kGauntletLives;
     start_wave(mode_first_wave(m));
 }
 
@@ -405,6 +407,10 @@ void Game::spawn_hunter()
     reserve_.push_back(make_enemy(Kind::Dart, 1, {0, 0}, {0, 0}));
     open_gate();
 }
+
+// Gauntlet and Boss Rush are the short challenge modes: their shooters keep up a heavier fire (B3).
+double Game::mode_fire_scale() const { return mode_ == GameMode::Gauntlet || mode_ == GameMode::BossRush ? kModeFireGap : 1.0; }
+double Game::mode_shot_scale() const { return mode_ == GameMode::Gauntlet || mode_ == GameMode::BossRush ? kModeShotSpeed : 1.0; }
 
 void Game::start_wave(int wave)
 {
@@ -548,7 +554,7 @@ Enemy Game::make_enemy(Kind k, int size, Vec2 pos, Vec2 vel)
     e.vrz = rng_.range(-1.2, 1.2);
     if (k == Kind::Gyro) e.vrz = 5.0;
     if (k == Kind::Spiker || k == Kind::Shard) e.vrz = rng_.range(1.0, 2.0);
-    if (k == Kind::Prism) e.timer = plan_.prism_fire * rng_.range(0.5, 1.0);
+    if (k == Kind::Prism) e.timer = plan_.prism_fire * mode_fire_scale() * rng_.range(0.5, 1.0);
     e.aim = std::nan("");
     return e;
 }
@@ -626,12 +632,12 @@ void Game::spawn_boss()
     core.vrx = 0.31;
     core.vry = 0.23;
     core.vrz = 0.33 + 0.03 * s;
-    core.timer = 3.2;
+    core.timer = 3.2 * mode_fire_scale();
     enemies_.push_back(core);
     const int n = boss_pods(s);
     int firing = 0;
     for (int i = 0; i < n; ++i) firing += pod_fires(i) ? 1 : 0;
-    const double gap = pod_fire_gap(s);
+    const double gap = pod_fire_gap(s) * mode_fire_scale();
     for (int i = 0, k = 0; i < n; ++i) {
         Enemy pod = make_enemy(Kind::Pod, 1, at, core.vel);
         pod.hp = pod_hp(s);
@@ -701,7 +707,7 @@ void Game::update_boss(Enemy &core)
     }
     if (core.timer <= 0.0) {
         const bool exposed = pods_left() == 0;
-        const double speed = (exposed ? 250.0 : 215.0) * enemy_shot_speed(sector()) / 300.0;
+        const double speed = (exposed ? 250.0 : 215.0) * enemy_shot_speed(sector()) / 300.0 * mode_shot_scale();
         core_volley(core, core.pos, core.aim, core_fan_shots(*this, core), core_fan_spread(*this, core), speed);
         if (twin) {
             // WARDEN NOX: the mirror image fires the same shielded fan from across the wrap.
@@ -958,7 +964,7 @@ void Game::add_score(long points)
     while (score_ >= next_extra_) {
         ++extras_earned_;
         next_extra_ = extras_earned_ < 3 ? kExtraLifeFirst[extras_earned_] : next_extra_ + kExtraLifeEvery;
-        if (mode_ == GameMode::Gauntlet && !kGauntletScoreLives) continue;
+        if ((mode_ == GameMode::Gauntlet && !kGauntletScoreLives) || mode_ == GameMode::BossRush) continue;
         if (lives_ < kMaxLives) {
             ++lives_;
             events_.push_back(Event::ExtraLife);
@@ -1014,7 +1020,12 @@ void Game::destroy_enemy(size_t index)
         shield_ = std::min(1.0, shield_ + kCrateShield);
         emit(Event::CrateCaught, dead.pos, dead.vel);
         if (dead.size >= 2) {
-            if (lives_ < kMaxLives) {
+            // Gauntlet and Boss Rush pay the gold crate as points, not ships (B3).
+            const bool mode_caps_lives = mode_ == GameMode::Gauntlet || mode_ == GameMode::BossRush;
+            if (mode_caps_lives) {
+                add_score(kLifeAtCapPoints);
+                events_.push_back(Event::LifeBanked);
+            } else if (lives_ < kMaxLives) {
                 ++lives_;
                 events_.push_back(Event::ExtraLife);
                 popup(dead.pos, PopupKind::Life, 0);
@@ -1172,6 +1183,10 @@ void Game::lose_ship()
     if (lives_ == 0) {
         slow_t_ = kSlowTime;
         punch(ship_.pos, 0.15);
+    }
+    if (mode_ == GameMode::ScoreAttack && lives_ > 0) {
+        // Score attack: losing a ship costs time, so careless play ends sooner (B2).
+        attack_left_ = std::max(0.0, attack_left_ - kAttackDeathPenalty);
     }
     events_.push_back(Event::ShipLost);
     phase_ = Phase::Dying;
@@ -1401,7 +1416,7 @@ void Game::update_enemies()
                 e.aim = std::atan2(d.y, d.x);
             }
             if (e.timer <= 0.0) {
-                e.timer = e.kind == Kind::Pod ? pod_fire_gap(sector()) : plan_.prism_fire;
+                e.timer = (e.kind == Kind::Pod ? pod_fire_gap(sector()) : plan_.prism_fire) * mode_fire_scale();
                 if (phase_ == Phase::Playing && target(e.pos, &tp)) {
                     if (std::isnan(e.aim)) {
                         const Vec2 d = tp - e.pos;
@@ -1413,7 +1428,7 @@ void Game::update_enemies()
                     // Early prisms fire slower shots (B1): they were 42% of a new player's losses.
                     double slow = e.kind == Kind::Prism && sector() <= 2 ? kEarlyPrismShot : 1.0;
                     if (e.kind == Kind::Pod) slow = sector() <= 4 ? kPodShotSpeed[sector() - 1] : 1.0;
-                    b.vel = from_angle(a) * (enemy_shot_speed(sector()) * slow);
+                    b.vel = from_angle(a) * (enemy_shot_speed(sector()) * slow * mode_shot_scale());
                     b.life = 2.2;
                     b.hostile = true;
                     bullets_.push_back(b);

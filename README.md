@@ -35,7 +35,7 @@ Scoring extras, all built on the same verbs (turn, thrust, fire, shield):
   seconds for a combo bonus (50 x chain). Chain the combos within 4 seconds
   and the chain grows, up to x5.
 - **Wave clear**: wave number x 100, plus an accuracy bonus for your hit
-  rate (50% = 250, 65% = 500, 80% = 1000, needing at least 8 shots).
+  rate (45% = 250, 60% = 500, 75% = 1000, needing at least 8 shots).
 - **Rest beat**: a short pause after each clear shows the tally and warps to
   the next wave, whose intro previews what is coming and names any enemy you
   have not met before. You keep flying and nothing can hurt you.
@@ -54,10 +54,10 @@ Scoring extras, all built on the same verbs (turn, thrust, fire, shield):
   your last ship drops into brief slow motion, and on your last ship the
   screen tints red (LAST SHIP). All of it follows the shake/flicker toggle.
 - **Modes**: left/right on PLAY picks **ENDLESS** (the classic run),
-  **SCORE ATTACK** (three minutes, plus 10 seconds per wave cleared; the
-  clock stops between waves), **GAUNTLET** (waves 1-10 and two motherships)
+  **SCORE ATTACK** (two and a half minutes, plus 8 seconds per wave cleared;
+  each ship lost costs 15 seconds; the clock stops between waves), **GAUNTLET** (waves 1-10 and two motherships, starting with one ship)
   or **BOSS RUSH** (the first four motherships back to back, starting with
-  five ships). Each mode keeps
+  three ships). Each mode keeps
   its own high-score table.
 - **Story**: a skippable vector intro plays before the first game each time
   the game is started (and in the attract loop). A run that wins its course

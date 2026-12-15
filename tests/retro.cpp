@@ -43,6 +43,7 @@ TEST(accuracy_bonus_tiers)
     CHECK(accuracy_percent(10, 15) == 100);  // never above 100
     CHECK(accuracy_bonus(7, 7) == 0);        // too few shots to judge
     CHECK(accuracy_bonus(10, 4) == 0);
+    CHECK(accuracy_bonus(20, 9) == 250);   // 45% now pays (was 50%, B5)
     CHECK(accuracy_bonus(10, 5) == 250);
     CHECK(accuracy_bonus(20, 13) == 500);
     CHECK(accuracy_bonus(20, 16) == 1000);
