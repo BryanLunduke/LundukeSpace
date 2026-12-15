@@ -16,7 +16,7 @@ constexpr double kPi = 3.14159265358979323846;
 constexpr double kTurnRate = 4.6;        // rad/s
 constexpr double kThrust = 430.0;        // units/s^2
 constexpr double kMaxSpeed = 540.0;
-constexpr double kDrag = 0.42;           // velocity *= exp(-kDrag * dt)
+constexpr double kDrag = 0.6;            // velocity *= exp(-kDrag * dt) (was 0.42, C1: the ship stops sooner)
 constexpr double kBulletSpeed = 660.0;
 constexpr double kBulletLife = 0.9;
 constexpr double kFireGap = 0.12;        // minimum gap between presses

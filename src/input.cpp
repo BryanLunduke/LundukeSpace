@@ -44,8 +44,11 @@ double stick_turn(double lx, double ly)
 {
     const double m = std::hypot(lx, ly);
     if (m <= kStickDeadzone) return 0.0;
-    const double k = std::min(1.0, (m - kStickDeadzone) / (1.0 - kStickDeadzone)) / m;
-    return std::clamp(lx * k, -1.0, 1.0);
+    const double lin = std::min(1.0, (m - kStickDeadzone) / (1.0 - kStickDeadzone));
+    // Response curve (C3): rises faster just past the dead zone, so fine aiming
+    // needs only a light push, and still reaches full turn at full deflection.
+    const double out = std::pow(lin, kStickCurve);
+    return std::clamp(lx / m * out, -1.0, 1.0);
 }
 
 bool stick_thrust(double lx, double ly)
