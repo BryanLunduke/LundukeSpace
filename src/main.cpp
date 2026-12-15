@@ -651,6 +651,7 @@ int main(int argc, char **argv)
                 if (app.sound_on()) {
                     const Game *g = app.screen() == Screen::Play ? app.game() : nullptr;
                     for (size_t i = 0; i < app.events().size(); ++i) sound.synth.trigger(app.events()[i], g ? event_cue(*g, i) : Cue{});
+                    for (MenuCue c : app.menu_cues()) sound.synth.trigger_menu(c);
                     feed_music(sound.synth, app);
                 }
                 (void)before;

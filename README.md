@@ -120,8 +120,12 @@ ring and a dashed line, at most two at once), and SOLAR TYRANT warps to a
 marked ring well clear of the ship. CARRIER ARGUS, the first, fights plain
 with three pods.
 
-Sound is fully synthesized (nothing is loaded) and starts **off**; turning
-SOUND on also starts the music. Effects are panned left/right by where they
+Sound is fully synthesized (nothing is loaded) and starts **on** for new
+settings files (a saved SOUND choice is kept). The effects are low, deep and
+short: booms and thumps built from sine and triangle bodies with pitch drops
+and low-passed noise, with almost nothing above 4 kHz. Menus play a soft low
+tick when the highlight moves, a deeper knock on select, and a rising low
+tone on back. Effects are panned left/right by where they
 happen on screen and pitch-shift (Doppler) with how fast the source moves
 toward or away from the ship. Thrusting plays an engine drone and holding the
 shield a hum that flares when it is hit. The music is a four-channel chip

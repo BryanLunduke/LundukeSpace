@@ -290,7 +290,7 @@ TEST(app_volumes_default_persist_and_adjust)
     fs::create_directories(dir);
     {
         App app(dir.string(), 1.6);
-        CHECK(!app.sound_on());  // sound (and so the music) still starts off
+        CHECK(app.sound_on());  // sound (and so the music) starts on for new prefs files
         CHECK(app.music_volume() == 6 && app.sfx_volume() == 8);
         CHECK(app.label(TitleItem::Music) == "MUSIC: 6");
         Pad down;
@@ -326,6 +326,98 @@ TEST(app_volumes_default_persist_and_adjust)
         CHECK(app.music_volume() == 0 && app.sfx_volume() == 3);
     }
     fs::remove_all(dir);
+}
+
+// Spectral centroid (Hz) and share of energy above 4 kHz of a mono signal.
+static void spectrum(const std::vector<float> &x, double rate, double *centroid, double *high)
+{
+    const size_t n = x.size();
+    std::vector<double> re(n), im(n, 0.0);
+    for (size_t i = 0; i < n; ++i) {
+        const double w = 0.5 - 0.5 * std::cos(2 * 3.14159265358979323846 * double(i) / double(n));
+        re[i] = x[i] * w;
+    }
+    // iterative radix-2 FFT (n padded to a power of two)
+    size_t m = 1;
+    while (m < n) m *= 2;
+    re.resize(m, 0.0);
+    im.resize(m, 0.0);
+    for (size_t i = 1, j = 0; i < m; ++i) {
+        size_t bit = m >> 1;
+        for (; j & bit; bit >>= 1) j ^= bit;
+        j ^= bit;
+        if (i < j) { std::swap(re[i], re[j]); std::swap(im[i], im[j]); }
+    }
+    for (size_t len = 2; len <= m; len <<= 1) {
+        const double ang = -2 * 3.14159265358979323846 / double(len);
+        for (size_t i = 0; i < m; i += len)
+            for (size_t k = 0; k < len / 2; ++k) {
+                const double wr = std::cos(ang * double(k)), wi = std::sin(ang * double(k));
+                const double ur = re[i + k], ui = im[i + k];
+                const double vr = re[i + k + len / 2] * wr - im[i + k + len / 2] * wi;
+                const double vi = re[i + k + len / 2] * wi + im[i + k + len / 2] * wr;
+                re[i + k] = ur + vr; im[i + k] = ui + vi;
+                re[i + k + len / 2] = ur - vr; im[i + k + len / 2] = ui - vi;
+            }
+    }
+    double num = 0, den = 0, hi = 0;
+    for (size_t k = 0; k < m / 2; ++k) {
+        const double f = double(k) * rate / double(m);
+        const double p = re[k] * re[k] + im[k] * im[k];
+        num += f * p;
+        den += p;
+        if (f > 4000.0) hi += p;
+    }
+    *centroid = den > 0 ? num / den : 0;
+    *high = den > 0 ? hi / den : 0;
+}
+
+TEST(deep_effects_stay_low_and_dark)
+{
+    for (int k = 0; k < kEventCount; ++k) {
+        Synth s;
+        s.set_volumes(0.0, 1.0);
+        s.trigger(Event(k));
+        std::vector<float> buf(44100 * 3);
+        s.render(buf.data(), int(buf.size()));
+        double c = 0, hi = 0;
+        spectrum(buf, 44100, &c, &hi);
+        CHECK(c < 600.0);     // deep: well under the ~1 kHz boom target
+        CHECK(hi < 0.005);    // almost nothing above 4 kHz
+    }
+    for (MenuCue m : {MenuCue::Move, MenuCue::Select, MenuCue::Back}) {
+        Synth s;
+        s.set_volumes(0.0, 1.0);
+        s.trigger_menu(m);
+        CHECK(s.active() == 1);
+        std::vector<float> buf(44100);
+        s.render(buf.data(), int(buf.size()));
+        double c = 0, hi = 0;
+        spectrum(buf, 44100, &c, &hi);
+        CHECK(c > 20.0 && c < 600.0);
+        CHECK(hi < 0.005);
+        CHECK(s.active() == 0);
+    }
+}
+
+TEST(menus_raise_move_select_and_back_cues)
+{
+    App app("", 1.6);
+    Pad down;
+    down.down = true;
+    Pad ok;
+    ok.confirm = true;
+    Pad back;
+    back.back = true;
+    app.tick(down);
+    CHECK(app.menu_cues().size() == 1 && app.menu_cues()[0] == MenuCue::Move);
+    app.tick(ok);  // HIGH SCORES
+    CHECK(app.menu_cues().size() == 1 && app.menu_cues()[0] == MenuCue::Select);
+    app.tick(Pad{});
+    CHECK(app.menu_cues().empty());
+    app.tick(back);
+    CHECK(app.menu_cues().size() == 1 && app.menu_cues()[0] == MenuCue::Back);
+    CHECK(app.screen() == Screen::Title);
 }
 
 TEST_MAIN()

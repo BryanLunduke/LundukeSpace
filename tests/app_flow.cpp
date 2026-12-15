@@ -37,10 +37,10 @@ TEST(title_menu_wraps_and_starts)
     CHECK(app.story_seen());
 }
 
-TEST(sound_starts_off_and_toggles)
+TEST(sound_starts_on_and_toggles)
 {
     App app("", 1.6);
-    CHECK(!app.sound_on());
+    CHECK(app.sound_on());  // on for new prefs files
     Pad down;
     down.down = true;
     for (int i = 0; i < 3; ++i) app.tick(down);
@@ -49,11 +49,11 @@ TEST(sound_starts_off_and_toggles)
     for (int i = 0; i < 3; ++i) app.tick(down);
     CHECK(app.option_items()[size_t(app.option_index())] == TitleItem::Sound);
     app.tick(press_confirm());
-    CHECK(app.sound_on());
+    CHECK(!app.sound_on());
     Pad left;
     left.left = true;
     app.tick(left);
-    CHECK(!app.sound_on());
+    CHECK(app.sound_on());
 }
 
 TEST(pause_resume_restart_quit)
@@ -158,14 +158,14 @@ TEST(scores_and_settings_persist)
     {
         App app(dir.string(), 1.6);
         CHECK(app.scores().entries().size() == HighScores::kSize);  // defaults on first run
-        app.toggle_sound();
+        app.toggle_sound();  // on -> off, and off is remembered
         app.set_display(DisplayMode::CrtColor);
         app.scores_mut().insert({"PER", 77777, 4});
         app.scores_mut().save((dir / "highscores.txt").string());
     }
     {
         App app(dir.string(), 1.6);
-        CHECK(app.sound_on());
+        CHECK(!app.sound_on());
         CHECK(app.display() == DisplayMode::CrtColor);
         CHECK(app.scores().best() == 77777);
     }
