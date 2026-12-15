@@ -142,7 +142,7 @@ size_t Synth::active_with_prio(int prio) const
 {
     std::lock_guard<std::mutex> lock(mu_);
     size_t n = 0;
-    for (const auto &v : voices_) n += v.prio >= prio;
+    for (const auto &v : clips_) n += v.prio >= prio;
     return n;
 }
 
@@ -151,6 +151,38 @@ void Synth::add(const Voice &v)
     std::lock_guard<std::mutex> lock(mu_);
     add_locked(v);
 }
+
+namespace {
+// Start a rendered deep effect, panned and pitch-shifted by its cue.
+void start_clip(std::vector<Synth::Clip> &clips, const std::vector<float> &data, Cue c, int prio, int rate)
+{
+    Synth::Clip k;
+    k.data = &data;
+    k.step = std::clamp(c.pitch, 0.5, 2.0) * double(kSfxRate) / double(rate);
+    const double a = (std::clamp(c.pan, -1.0, 1.0) + 1.0) * kPi * 0.25;
+    k.gl = std::cos(a) * 1.41421356 * c.gain;
+    k.gr = std::sin(a) * 1.41421356 * c.gain;
+    k.prio = prio;
+    if (clips.size() < Synth::kMaxEffectVoices) {
+        clips.push_back(k);
+        return;
+    }
+    // Full: replace the clip nearest its end among those that matter no more than
+    // this one, so a busy moment never drops a 1UP, WARNING or the last-ship alarm.
+    size_t pick = clips.size();
+    double best = -1e9;
+    for (size_t i = 0; i < clips.size(); ++i) {
+        const Synth::Clip &o = clips[i];
+        if (o.prio > k.prio) continue;
+        const double done = (o.prio < k.prio ? 10.0 : 0.0) + o.pos / std::max<size_t>(1, o.data->size());
+        if (done > best) {
+            best = done;
+            pick = i;
+        }
+    }
+    if (pick < clips.size()) clips[pick] = k;
+}
+}  // namespace
 
 void Synth::trigger(Event e, Cue c)
 {
@@ -177,121 +209,20 @@ void Synth::trigger(Event e, Cue c)
     case Event::WarpIn: prio = 1; break;
     default: break;
     }
-    auto v = [&](Wave w, double f0, double f1, double dur, double vol, double delay = 0.0, double curve = 1.0, double duty = 0.5,
-                 double pan_off = 0.0) {
-        Voice x;
-        x.wave = w;
-        x.f0 = f0 * c.pitch;
-        x.f1 = f1 * c.pitch;
-        x.dur = dur;
-        x.vol = vol * c.gain;
-        x.delay = delay;
-        x.curve = curve;
-        x.duty = duty;
-        x.pan = std::clamp(c.pan + pan_off, -1.0, 1.0);
-        x.noise = 0x1234567u + uint32_t(voices_.size()) * 2654435761u;
-        x.prio = prio;
-        add_locked(x);
-    };
-    switch (e) {
-    case Event::PlayerShot:
-        v(Wave::Pulse, 1250, 380, 0.08, 0.09, 0, 1.6, 0.25);
-        v(Wave::Square, 2500, 900, 0.03, 0.03);
-        break;
-    case Event::EnemyShot:
-        v(Wave::Square, 260, 620, 0.12, 0.08);
-        v(Wave::Poly4, 900, 1400, 0.1, 0.04);
-        break;
-    case Event::HitSmall:
-        v(Wave::Noise, 2400, 900, 0.16, 0.2, 0, 1.5);
-        v(Wave::Poly5, 1800, 600, 0.1, 0.06);
-        break;
-    case Event::HitLarge:
-        v(Wave::Noise, 1300, 260, 0.38, 0.26, 0, 1.4);
-        v(Wave::Triangle, 180, 50, 0.3, 0.2, 0, 1.5);
-        v(Wave::Poly5, 700, 200, 0.25, 0.06, 0.02);
-        break;
-    case Event::ShipLost:
-        v(Wave::Noise, 900, 120, 0.9, 0.3, 0, 1.3);
-        v(Wave::Square, 220, 40, 0.7, 0.09);
-        v(Wave::Triangle, 110, 30, 1.0, 0.18, 0.05, 1.2);
-        break;
-    case Event::ExtraLife:
-        for (int i = 0; i < 4; ++i) v(Wave::Triangle, 660 * (1 + i * 0.25), 660 * (1 + i * 0.25), 0.09, 0.2, i * 0.09);
-        for (int i = 0; i < 4; ++i) v(Wave::Pulse, 1320 * (1 + i * 0.25), 1320 * (1 + i * 0.25), 0.06, 0.04, i * 0.09 + 0.02, 1, 0.125);
-        break;
-    case Event::WaveStart:
-        v(Wave::Triangle, 220, 440, 0.3, 0.18);
-        v(Wave::Pulse, 110, 220, 0.3, 0.05, 0, 1, 0.25);
-        break;
-    case Event::WaveClear:
-        v(Wave::Triangle, 440, 880, 0.25, 0.18);
-        v(Wave::Triangle, 660, 1320, 0.25, 0.1, 0.1);
-        break;
-    case Event::ShieldBump:
-        v(Wave::Triangle, 160, 120, 0.1, 0.2);
-        v(Wave::Poly4, 3000, 2200, 0.06, 0.04);
-        break;
-    case Event::CrateCaught: v(Wave::Square, 520, 1040, 0.2, 0.11); v(Wave::Triangle, 1040, 2080, 0.18, 0.06, 0.05); break;
-    case Event::Graze: v(Wave::Triangle, 900, 1300, 0.05, 0.1); break;
-    case Event::Combo:
-        v(Wave::Square, 660, 990, 0.08, 0.11);
-        v(Wave::Square, 990, 1320, 0.1, 0.11, 0.08);
-        break;
-    case Event::BossShield:
-        v(Wave::Triangle, 1400, 1800, 0.05, 0.08);
-        v(Wave::Poly4, 5000, 4000, 0.04, 0.03);
-        break;
-    case Event::PodDown:
-        v(Wave::Noise, 1600, 200, 0.5, 0.26, 0, 1.3);
-        v(Wave::Square, 330, 110, 0.3, 0.09);
-        v(Wave::Poly5, 400, 120, 0.45, 0.07);
-        break;
-    case Event::BossDown:
-        v(Wave::Noise, 1200, 60, 2.2, 0.32, 0, 1.2);
-        v(Wave::Square, 160, 30, 1.6, 0.1);
-        v(Wave::Triangle, 440, 55, 1.8, 0.15, 0.2);
-        v(Wave::Poly5, 300, 60, 1.6, 0.08, 0.1, 1.1, 0.5, -0.4);
-        v(Wave::Poly5, 330, 70, 1.6, 0.08, 0.15, 1.1, 0.5, 0.4);
-        break;
-    case Event::WarpIn:
-        v(Wave::Triangle, 1800, 300, 0.5, 0.09);
-        v(Wave::Poly4, 6000, 1500, 0.45, 0.025);
-        break;
-    case Event::Charge: v(Wave::Pulse, 140, 520, 0.7, 0.06, 0, 0.7, 0.125); break;
-    case Event::RedAlert:
-        for (int i = 0; i < 3; ++i) v(Wave::Square, 880, 660, 0.14, 0.09, i * 0.22);
-        break;
-    case Event::TunnelStart:
-        v(Wave::Noise, 300, 2400, 1.6, 0.11, 0, 0.8);
-        v(Wave::Triangle, 110, 880, 1.8, 0.13, 0, 0.8);
-        v(Wave::Poly5, 80, 640, 1.8, 0.04, 0.1, 0.8, 0.5, -0.5);
-        v(Wave::Poly5, 84, 660, 1.8, 0.04, 0.1, 0.8, 0.5, 0.5);
-        break;
-    case Event::TimeUp:
-        for (int i = 0; i < 4; ++i) v(Wave::Square, 990 - 110 * i, 990 - 110 * i, 0.16, 0.09, i * 0.18);
-        v(Wave::Triangle, 220, 110, 0.9, 0.14, 0.72);
-        break;
-    case Event::Bonus:
-        v(Wave::Triangle, 660, 1320, 0.18, 0.15);
-        v(Wave::Triangle, 880, 1760, 0.2, 0.13, 0.12);
-        break;
-    case Event::DryFire:
-        // Every shot is out: a dull, quiet click, so a mashed button is not silent.
-        v(Wave::Square, 180, 140, 0.025, 0.05, 0, 2.0, 0.25);
-        break;
-    case Event::LifeBanked:
-        // An extra ship paid as points: the extra-ship run, then a coin.
-        for (int i = 0; i < 3; ++i) v(Wave::Triangle, 660 * (1 + i * 0.25), 660 * (1 + i * 0.25), 0.08, 0.18, i * 0.08);
-        v(Wave::Square, 1975, 2637, 0.16, 0.06, 0.26);
-        break;
-    }
+    start_clip(clips_, sfx_samples(e), c, prio, rate_);
+}
+
+void Synth::trigger_menu(MenuCue c)
+{
+    const std::vector<float> &data = sfx_samples(c);
+    std::lock_guard<std::mutex> lock(mu_);
+    start_clip(clips_, data, Cue{}, 1, rate_);
 }
 
 size_t Synth::active() const
 {
     std::lock_guard<std::mutex> lock(mu_);
-    return voices_.size();
+    return clips_.size();
 }
 
 long Synth::music_steps() const
@@ -526,6 +457,22 @@ void Synth::render_stereo(float *lr, int frames)
         music_.clear();
     }
     mix(voices_, sfx_vol_);
+    // The deep effect set: rendered clips, linearly resampled for Doppler.
+    for (auto &k : clips_) {
+        const std::vector<float> &d = *k.data;
+        for (int i = 0; i < frames; ++i) {
+            const size_t i0 = size_t(k.pos);
+            if (i0 + 1 >= d.size()) break;
+            const double fr = k.pos - double(i0);
+            const double v = d[i0] + (d[i0 + 1] - d[i0]) * fr;
+            lr[2 * i] += float(v * k.gl * sfx_vol_);
+            lr[2 * i + 1] += float(v * k.gr * sfx_vol_);
+            k.pos += k.step;
+        }
+    }
+    clips_.erase(std::remove_if(clips_.begin(), clips_.end(),
+                                [](const Clip &k) { return size_t(k.pos) + 1 >= k.data->size(); }),
+                 clips_.end());
     // Held tones: engine drone and shield hum.
     const double drone_k = 1.0 - std::exp(-dt / 0.03), hum_k = 1.0 - std::exp(-dt / 0.05);
     if (drone_ > 1e-5 || drone_target_ > 0.0 || hum_ > 1e-5 || hum_target_ > 0.0) {
@@ -535,12 +482,14 @@ void Synth::render_stereo(float *lr, int frames)
             double l = 0, r = 0;
             if (drone_ > 1e-5) {
                 drone_phase_ += (40.0 + 34.0 * drone_speed_) * dt;
-                const double pulse = wrap01(drone_phase_) < 0.3 ? 1.0 : -1.0;
+                // A soft low engine: sine plus a little second harmonic (was a buzzy pulse).
+                const double pulse = 0.8 * std::sin(2 * kPi * wrap01(drone_phase_)) +
+                                     0.25 * std::sin(4 * kPi * wrap01(drone_phase_));
                 drone_noise_ ^= drone_noise_ << 13;
                 drone_noise_ ^= drone_noise_ >> 17;
                 drone_noise_ ^= drone_noise_ << 5;
                 const double white = (drone_noise_ & 0xffff) / 32767.5 - 1.0;
-                drone_lp_ += (white - drone_lp_) * (0.03 + 0.05 * drone_speed_);
+                drone_lp_ += (white - drone_lp_) * (0.02 + 0.03 * drone_speed_);
                 const double s = (0.28 * pulse + 1.5 * drone_lp_) * drone_ * 0.09;
                 l += s;
                 r += s;

@@ -95,18 +95,18 @@ TEST(display_setting_persists)
         App app(dir.string(), 1.6);
         CHECK(app.display() == DisplayMode::Vector);
         app.set_display(DisplayMode::CrtBw);
-        app.toggle_sound();
+        app.toggle_sound();  // default on -> off
     }
     {
         App app(dir.string(), 1.6);
         CHECK(app.display() == DisplayMode::CrtBw);
-        CHECK(app.sound_on());
+        CHECK(!app.sound_on());  // the saved "off" is kept
         app.set_display(DisplayMode::CrtColor);
     }
     {
         App app(dir.string(), 1.6);
         CHECK(app.display() == DisplayMode::CrtColor);
-        CHECK(app.sound_on());
+        CHECK(!app.sound_on());
     }
     fs::remove_all(dir);
 }

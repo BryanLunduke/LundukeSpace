@@ -10,6 +10,7 @@
 
 #include "crt.hpp"
 #include "game.hpp"
+#include "sfx.hpp"
 #include "highscores.hpp"
 #include "input.hpp"
 
@@ -147,6 +148,8 @@ public:
     double extra_life_flash() const { return extra_flash_; }
     // Game events from the last tick (for the beeps).
     const std::vector<Event> &events() const { return events_; }
+    // Menu cues raised by the last tick (move, select, back).
+    const std::vector<MenuCue> &menu_cues() const { return menu_cues_; }
 
     void start_game();
     static double world_width_for(double aspect);
@@ -190,7 +193,7 @@ private:
     int music_vol_ = 6, sfx_vol_ = 8;
     void adjust_option(TitleItem it, int dir);
     int pause_menu_ = 0;
-    bool sound_ = false;
+    bool sound_ = true;  // on for new prefs files; a saved choice is kept
     DisplayMode display_ = DisplayMode::Vector;
     bool fx_ = true;
     bool beam_ = true;
@@ -203,6 +206,7 @@ private:
     double extra_flash_ = 0.0;
     uint64_t seed_ = 1982;
     std::vector<Event> events_;
+    std::vector<MenuCue> menu_cues_;
 };
 
 }  // namespace space

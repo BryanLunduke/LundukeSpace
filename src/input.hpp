@@ -36,6 +36,7 @@ struct RawPad {
 // Left stick: a round dead zone (no diagonal bias), rescaled so turning
 // starts from zero at its edge.
 inline constexpr double kStickDeadzone = 0.25;
+inline constexpr double kStickCurve = 0.65;     // stick turn response exponent past the dead zone (C3)
 // Stick-up thrust needs a firm push inside a cone around straight up, so a
 // diagonal turn does not also thrust.
 inline constexpr double kStickThrust = 0.6;

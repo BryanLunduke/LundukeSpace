@@ -7,6 +7,7 @@ lunduke_space_core = static_library(
   'stroke_font.cpp',
   'highscores.cpp',
   'synth.cpp',
+  'sfx.cpp',
   'app.cpp',
   'draw.cpp',
   'crt.cpp',

@@ -16,11 +16,10 @@ constexpr double kPi = 3.14159265358979323846;
 constexpr double kTurnRate = 4.6;        // rad/s
 constexpr double kThrust = 430.0;        // units/s^2
 constexpr double kMaxSpeed = 540.0;
-constexpr double kDrag = 0.42;           // velocity *= exp(-kDrag * dt)
+constexpr double kDrag = 0.6;            // velocity *= exp(-kDrag * dt) (was 0.42, C1: the ship stops sooner)
 constexpr double kBulletSpeed = 660.0;
 constexpr double kBulletLife = 0.9;
 constexpr double kFireGap = 0.12;        // minimum gap between presses
-constexpr double kAutoFire = 0.26;       // gap while the button is held
 constexpr double kShieldRadius = 27.0;
 constexpr double kShieldDrain = 0.5;     // per second while held
 constexpr double kShieldRecharge = 0.08;  // was 0.09 (LS-04)
@@ -53,15 +52,61 @@ WavePlan wave_plan(int wave)
     // One slow-firing Prism from kFirstPrismWave, so the first boss is not the first shot fired
     // and waves 2-4 climb instead of sitting flat.
     p.prisms = w >= kFirstPrismWave ? std::min(3, 1 + (w - 3 > 0 ? (w - 3) / 3 : 0)) : 0;
+    // More pressure early (P1): waves 3-4 get a second Prism.
+    if (w == 3 || w == 4) p.prisms = std::max(p.prisms, 2);
     p.speed = std::min(2.0, 1.0 + 0.06 * (w - 1));
     p.prism_fire = std::max(1.2, 4.4 - 0.15 * (w - 3));  // was 4.0 - 0.2 (w - 6) (LS-04, LS-05)
+    if (w == 3 || w == 4) p.prism_fire *= 0.85;  // waves 3-4: the Prisms fire a little sooner (P1)
+    // The wave just before a mothership (from sector 2) presses harder: its
+    // Prisms fire sooner (B1). Counts are left alone so totals never drop.
+    if (wave_in_sector(w) == kWavesPerSector - 1 && sector_of(w) >= 2) p.prism_fire = std::max(1.0, p.prism_fire * 0.8);
     p.crate_chance = w >= 2 ? std::min(0.05, 0.012 + 0.004 * (w - 2)) : 0.0;
     static_assert(sizeof(kSectorRamp) / sizeof(kSectorRamp[0]) == kWavesPerSector, "one ramp step per wave in a sector");
     const double ramp = kSectorRamp[wave_in_sector(w) - 1];
     p.speed = std::min(kMaxPlanSpeed, p.speed * ramp);
     p.prism_fire = std::max(1.2, p.prism_fire / ramp);
+    // Late variety (P2): once the counts have filled up (wave 11 on), each
+    // sector theme trades enemies for others and shapes its waves differently,
+    // so later sectors do not all play alike. Trades keep the total.
+    if (w >= 11 && !boss_wave(w)) {
+        const int th = sector_theme(sector_of(w));
+        const int slot = wave_in_sector(w);  // 1..4
+        auto trade = [&](int &from, int &to, int n) {
+            n = std::min(n, from);
+            from -= n;
+            to += n;
+        };
+        switch (th) {
+        case 0:  // swarms of small splitters
+            trade(p.frames, p.cubes, 2);
+            break;
+        case 1:  // hunter packs (Spikers shatter into Shards, Hexes release Darts)
+            trade(p.cubes, p.spikers, 2);
+            if (slot >= 3) trade(p.frames, p.hexes, 1);
+            break;
+        case 2:  // gun lines: more Prisms, fewer bodies
+            trade(p.cubes, p.prisms, 1);
+            p.prism_fire = std::max(1.0, p.prism_fire * 0.92);
+            break;
+        case 3:  // fast curving Gyros, more of them later in the sector
+            trade(p.cubes, p.gyros, slot);
+            p.speed = std::min(kMaxPlanSpeed, p.speed * 1.05);
+            break;
+        case 4:  // big splitting Frames and Hexes
+            trade(p.cubes, p.frames, 2);
+            trade(p.spikers, p.hexes, 1);
+            break;
+        default:  // mixed rush, faster
+            trade(p.frames, p.gyros, 1);
+            trade(p.cubes, p.spikers, 1);
+            p.speed = std::min(kMaxPlanSpeed, p.speed * 1.08);
+            break;
+        }
+    }
     return p;
 }
+
+double intro_time(int wave) { return wave <= 3 ? kEarlyIntroTime : kIntroTime; }
 
 double kind_radius(Kind k, int size)
 {
@@ -143,7 +188,14 @@ double pod_fire_gap(int sector)
     for (int i = 0; i < n; ++i) firing += pod_fires(i) ? 1 : 0;
     return kPodFireGap[std::min(s, 3) - 1] * std::max(1.0, double(firing) / kPodFireFull);
 }
-double enemy_shot_speed(int sector) { return std::min(360.0, 300.0 + 6.0 * std::max(0, sector - 3)); }
+// 300 up to sector 3, +6 a sector to 360 at sector 13; past sector 5 expert runs
+// keep meeting faster shots, +4 a sector more, capped at 400 (B4).
+double enemy_shot_speed(int sector)
+{
+    const int s = std::max(1, sector);
+    const double base = std::min(360.0, 300.0 + 6.0 * std::max(0, s - 3));
+    return std::min(400.0, base + 4.0 * std::max(0, s - 5));
+}
 
 BossTrait boss_trait(int sector) { return BossTrait(sector_theme(sector)); }
 
@@ -211,9 +263,10 @@ long accuracy_bonus(long shots, long hits)
 {
     if (shots < 8) return 0;
     const int pct = accuracy_percent(shots, hits);
-    if (pct >= 80) return 1000;
-    if (pct >= 65) return 500;
-    if (pct >= 50) return 250;
+    // Lower tiers (was 50/65/80, B5): bots and players sit around 41-57%.
+    if (pct >= 75) return 1000;
+    if (pct >= 60) return 500;
+    if (pct >= 45) return 250;
     return 0;
 }
 
@@ -269,8 +322,8 @@ const char *mode_blurb(GameMode m)
 {
     switch (m) {
     case GameMode::Endless: return "THE CLASSIC RUN: SECTOR AFTER SECTOR UNTIL THE LAST SHIP";
-    case GameMode::ScoreAttack: return "THREE MINUTES, PLUS 10 SECONDS FOR EVERY WAVE CLEARED";
-    case GameMode::Gauntlet: return "WAVES 1 TO 10 AND TWO MOTHERSHIPS: CLEAR THEM ALL";
+    case GameMode::ScoreAttack: return "150 SECONDS, PLUS 8 PER WAVE CLEARED; A LOST SHIP COSTS 15";
+    case GameMode::Gauntlet: return "WAVES 1 TO 10 AND TWO MOTHERSHIPS, ONE SHIP: CLEAR THEM ALL";
     case GameMode::BossRush: return "THE FIRST FOUR MOTHERSHIPS, BACK TO BACK";
     }
     return "";
@@ -302,7 +355,8 @@ void Game::begin(GameMode m)
     won_ = time_up_ = false;
     bosses_down_ = waves_cleared_ = 0;
     attack_left_ = m == GameMode::ScoreAttack ? kAttackTime : 0.0;
-    if (m == GameMode::BossRush) lives_ = std::max(lives_, kBossRushLives);
+    if (m == GameMode::BossRush) lives_ = kBossRushLives;
+    if (m == GameMode::Gauntlet) lives_ = kGauntletLives;
     start_wave(mode_first_wave(m));
 }
 
@@ -352,6 +406,10 @@ void Game::spawn_hunter()
     reserve_.push_back(make_enemy(Kind::Dart, 1, {0, 0}, {0, 0}));
     open_gate();
 }
+
+// Gauntlet and Boss Rush are the short challenge modes: their shooters keep up a heavier fire (B3).
+double Game::mode_fire_scale() const { return mode_ == GameMode::Gauntlet || mode_ == GameMode::BossRush ? kModeFireGap : 1.0; }
+double Game::mode_shot_scale() const { return mode_ == GameMode::Gauntlet || mode_ == GameMode::BossRush ? kModeShotSpeed : 1.0; }
 
 void Game::start_wave(int wave)
 {
@@ -495,7 +553,7 @@ Enemy Game::make_enemy(Kind k, int size, Vec2 pos, Vec2 vel)
     e.vrz = rng_.range(-1.2, 1.2);
     if (k == Kind::Gyro) e.vrz = 5.0;
     if (k == Kind::Spiker || k == Kind::Shard) e.vrz = rng_.range(1.0, 2.0);
-    if (k == Kind::Prism) e.timer = plan_.prism_fire * rng_.range(0.5, 1.0);
+    if (k == Kind::Prism) e.timer = plan_.prism_fire * mode_fire_scale() * rng_.range(0.5, 1.0);
     e.aim = std::nan("");
     return e;
 }
@@ -573,12 +631,12 @@ void Game::spawn_boss()
     core.vrx = 0.31;
     core.vry = 0.23;
     core.vrz = 0.33 + 0.03 * s;
-    core.timer = 3.2;
+    core.timer = 3.2 * mode_fire_scale();
     enemies_.push_back(core);
     const int n = boss_pods(s);
     int firing = 0;
     for (int i = 0; i < n; ++i) firing += pod_fires(i) ? 1 : 0;
-    const double gap = pod_fire_gap(s);
+    const double gap = pod_fire_gap(s) * mode_fire_scale();
     for (int i = 0, k = 0; i < n; ++i) {
         Enemy pod = make_enemy(Kind::Pod, 1, at, core.vel);
         pod.hp = pod_hp(s);
@@ -648,7 +706,7 @@ void Game::update_boss(Enemy &core)
     }
     if (core.timer <= 0.0) {
         const bool exposed = pods_left() == 0;
-        const double speed = (exposed ? 250.0 : 215.0) * enemy_shot_speed(sector()) / 300.0;
+        const double speed = (exposed ? 250.0 : 215.0) * enemy_shot_speed(sector()) / 300.0 * mode_shot_scale();
         core_volley(core, core.pos, core.aim, core_fan_shots(*this, core), core_fan_spread(*this, core), speed);
         if (twin) {
             // WARDEN NOX: the mirror image fires the same shielded fan from across the wrap.
@@ -905,7 +963,7 @@ void Game::add_score(long points)
     while (score_ >= next_extra_) {
         ++extras_earned_;
         next_extra_ = extras_earned_ < 3 ? kExtraLifeFirst[extras_earned_] : next_extra_ + kExtraLifeEvery;
-        if (mode_ == GameMode::Gauntlet && !kGauntletScoreLives) continue;
+        if ((mode_ == GameMode::Gauntlet && !kGauntletScoreLives) || mode_ == GameMode::BossRush) continue;
         if (lives_ < kMaxLives) {
             ++lives_;
             events_.push_back(Event::ExtraLife);
@@ -961,7 +1019,12 @@ void Game::destroy_enemy(size_t index)
         shield_ = std::min(1.0, shield_ + kCrateShield);
         emit(Event::CrateCaught, dead.pos, dead.vel);
         if (dead.size >= 2) {
-            if (lives_ < kMaxLives) {
+            // Gauntlet and Boss Rush pay the gold crate as points, not ships (B3).
+            const bool mode_caps_lives = mode_ == GameMode::Gauntlet || mode_ == GameMode::BossRush;
+            if (mode_caps_lives) {
+                add_score(kLifeAtCapPoints);
+                events_.push_back(Event::LifeBanked);
+            } else if (lives_ < kMaxLives) {
                 ++lives_;
                 events_.push_back(Event::ExtraLife);
                 popup(dead.pos, PopupKind::Life, 0);
@@ -1091,7 +1154,8 @@ void Game::family_kill(const Enemy &dead)
             f.done = true;
             chain_ = (play_time_ - chain_t_ <= kChainWindow) ? std::min(chain_ + 1, kMaxChain) : 1;
             chain_t_ = play_time_;
-            const long bonus = kComboBase * chain_;
+            long bonus = kComboBase * chain_;
+            if (mode_ == GameMode::ScoreAttack) bonus *= kAttackComboMult;  // combos weigh more in score attack (B2)
             add_score(bonus);
             popup(dead.pos, PopupKind::Combo, bonus, chain_);
             events_.push_back(Event::Combo);
@@ -1119,6 +1183,10 @@ void Game::lose_ship()
     if (lives_ == 0) {
         slow_t_ = kSlowTime;
         punch(ship_.pos, 0.15);
+    }
+    if (mode_ == GameMode::ScoreAttack && lives_ > 0) {
+        // Score attack: losing a ship costs time, so careless play ends sooner (B2).
+        attack_left_ = std::max(0.0, attack_left_ - kAttackDeathPenalty);
     }
     events_.push_back(Event::ShipLost);
     phase_ = Phase::Dying;
@@ -1252,14 +1320,13 @@ void Game::update_ships(const Input &in)
         turn = clamp(angle_diff(ship_.angle, in.steer) * kSteerGain, -1.0, 1.0);
     }
     const double drag = std::exp(-kDrag * dt_);
-    // A fresh press fires once the short press gap has passed; a held button
-    // repeats at kAutoFire. A press made with every shot out waits up to
+    // A fresh press and a held button both fire at kFireGap (G1: one gap for
+    // tap and hold). A press made with every shot out waits up to
     // kFireBuffer for one to land instead of being lost.
     const bool press = in.fire && !fire_held_;
     if (press) fire_buffer_ = kFireBuffer;
     bool want_fire = false;
-    if (fire_buffer_ > 0.0 && ship_.fire_cool <= kAutoFire - kFireGap) want_fire = true;
-    else if (in.fire && fire_held_ && ship_.fire_cool <= 0.0) want_fire = true;
+    if (ship_.fire_cool <= 0.0 && (fire_buffer_ > 0.0 || in.fire)) want_fire = true;
     fire_held_ = in.fire;
 
     ship_.angle += turn * kTurnRate * dt_;
@@ -1275,7 +1342,7 @@ void Game::update_ships(const Input &in)
     ship_.fire_cool = std::max(0.0, ship_.fire_cool - dt_);
     if (want_fire) {
         if (try_fire()) {
-            ship_.fire_cool = kAutoFire;
+            ship_.fire_cool = kFireGap;
             fire_buffer_ = 0.0;
         } else if (press) {
             events_.push_back(Event::DryFire);  // a soft click: every shot is out
@@ -1348,7 +1415,7 @@ void Game::update_enemies()
                 e.aim = std::atan2(d.y, d.x);
             }
             if (e.timer <= 0.0) {
-                e.timer = e.kind == Kind::Pod ? pod_fire_gap(sector()) : plan_.prism_fire;
+                e.timer = (e.kind == Kind::Pod ? pod_fire_gap(sector()) : plan_.prism_fire) * mode_fire_scale();
                 if (phase_ == Phase::Playing && target(e.pos, &tp)) {
                     if (std::isnan(e.aim)) {
                         const Vec2 d = tp - e.pos;
@@ -1360,7 +1427,7 @@ void Game::update_enemies()
                     // Early prisms fire slower shots (B1): they were 42% of a new player's losses.
                     double slow = e.kind == Kind::Prism && sector() <= 2 ? kEarlyPrismShot : 1.0;
                     if (e.kind == Kind::Pod) slow = sector() <= 4 ? kPodShotSpeed[sector() - 1] : 1.0;
-                    b.vel = from_angle(a) * (enemy_shot_speed(sector()) * slow);
+                    b.vel = from_angle(a) * (enemy_shot_speed(sector()) * slow * mode_shot_scale());
                     b.life = 2.2;
                     b.hostile = true;
                     bullets_.push_back(b);
@@ -1616,6 +1683,12 @@ void Game::clear_wave()
     events_.push_back(Event::WaveClear);
     if (tally_.accuracy_bonus > 0 || tally_.sector_bonus > 0) events_.push_back(Event::Bonus);
     add_score(tally_.wave_bonus + tally_.accuracy_bonus + tally_.sector_bonus);
+    if (mode_ == GameMode::ScoreAttack && tally_.shots >= 8) {
+        // Score attack: the wave's clear bonuses scale with its accuracy (B2).
+        const long skill = (tally_.wave_bonus + tally_.sector_bonus) * tally_.percent / 100 * kAttackAccuracyWeight;
+        tally_.accuracy_bonus += skill;
+        add_score(skill);
+    }
     wave_shots_ = wave_hits_ = 0;
     enemies_.clear();  // any Crate still crossing leaves with the wave
     bullets_.erase(std::remove_if(bullets_.begin(), bullets_.end(), [](const Bullet &b) { return b.hostile; }), bullets_.end());
@@ -1834,7 +1907,7 @@ void Game::switch_phase()
     const bool fire_edge = fire_edge_;
     switch (phase_) {
     case Phase::WaveIntro:
-        if (phase_t_ >= kIntroTime) {
+        if (phase_t_ >= intro_time(wave_)) {
             spawn_wave_enemies();
             phase_ = Phase::Playing;
             phase_t_ = 0.0;

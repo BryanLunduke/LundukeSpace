@@ -68,7 +68,7 @@ TEST(score_attack_runs_on_the_clock)
         g.step(Input{});
     }
     // The WAVE 1 intro is between waves: the clock only starts with the play.
-    CHECK(std::abs(g.attack_left() - (kAttackTime - (10.0 - kIntroTime))) < 0.05);
+    CHECK(std::abs(g.attack_left() - (kAttackTime - (10.0 - kEarlyIntroTime))) < 0.05);
     // Clearing a wave adds time, and the clock stops in the rest beat.
     const double before = g.attack_left();
     clear_now(g);
@@ -315,6 +315,68 @@ TEST(story_ending_and_entry_screens_draw)
     CHECK(lit(t, 400, 560, 880, 760) > 2000);  // the console letters
     CHECK(lit(t, 540, 230, 740, 430) > 300);   // the parked Kestrel
     cairo_surface_destroy(t);
+}
+
+// Dec 14 test pass, group 4 (B2, B3, B5).
+TEST(score_attack_lost_ship_costs_time)
+{
+    Game g(1440, 900, 31);
+    g.begin(GameMode::ScoreAttack);
+    for (int i = 0; i < 60 && g.phase() != Phase::Playing; ++i) g.step(Input{});
+    g.set_lives(3);
+    const double before = g.attack_left();
+    g.lose_ship();
+    CHECK(std::abs((before - g.attack_left()) - kAttackDeathPenalty) < 0.1);
+    Game e(1440, 900, 31);
+    e.begin(GameMode::Endless);
+    for (int i = 0; i < 60 && e.phase() != Phase::Playing; ++i) e.step(Input{});
+    e.set_lives(3);
+    e.lose_ship();
+    CHECK(e.lives() == 2);
+}
+
+TEST(challenge_modes_start_with_fewer_ships_and_press_harder)
+{
+    Game a(1440, 900, 31);
+    a.begin(GameMode::Gauntlet);
+    CHECK(a.lives() == kGauntletLives);
+    CHECK(kGauntletLives < kStartLives);
+    CHECK(a.mode_fire_scale() < 1.0 && a.mode_shot_scale() > 1.0);
+    Game b(1440, 900, 31);
+    b.begin(GameMode::BossRush);
+    CHECK(b.lives() == kBossRushLives);
+    CHECK(kBossRushLives < 5);
+    CHECK(b.mode_fire_scale() < 1.0 && b.mode_shot_scale() > 1.0);
+    b.set_lives(2);
+    b.add_score(kExtraLifeFirst[2] + 1);
+    CHECK(b.lives() == 2);  // no score ships in Boss Rush either
+    for (GameMode m : {GameMode::Endless, GameMode::ScoreAttack}) {
+        Game g(1440, 900, 31);
+        g.begin(m);
+        CHECK(g.mode_fire_scale() == 1.0 && g.mode_shot_scale() == 1.0);
+        CHECK(g.lives() == kStartLives);
+    }
+}
+
+TEST(score_attack_weights_combos_and_accuracy)
+{
+    // Accuracy scaling on the clear bonuses: a 50% wave earns half of the scaled bonus.
+    Game a(1440, 900, 41);
+    a.begin(GameMode::ScoreAttack);
+    a.set_phase(Phase::Playing);
+    a.clear_enemies();
+    a.set_wave_tally(20, 10);
+    a.step(Input{});
+    const ClearTally ta = a.tally();
+    CHECK(ta.accuracy_bonus == accuracy_bonus(20, 10) + (ta.wave_bonus + ta.sector_bonus) * 50 / 100 * kAttackAccuracyWeight);
+    Game e(1440, 900, 41);
+    e.begin(GameMode::Endless);
+    e.set_phase(Phase::Playing);
+    e.clear_enemies();
+    e.set_wave_tally(20, 10);
+    e.step(Input{});
+    CHECK(e.tally().accuracy_bonus == accuracy_bonus(20, 10));
+    CHECK(kAttackComboMult == 2);
 }
 
 TEST_MAIN()

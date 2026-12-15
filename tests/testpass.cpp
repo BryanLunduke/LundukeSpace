@@ -467,9 +467,12 @@ TEST(ls08_stick_deadzone_and_thrust_cone)
     CHECK(stick_turn(0.15, 0.15) == 0.0);  // inside the round zone
     CHECK_NEAR(stick_turn(1.0, 0.0), 1.0, 1e-9);
     CHECK_NEAR(stick_turn(-1.0, 0.0), -1.0, 1e-9);
-    CHECK(stick_turn(0.5, 0.0) > 0.3 && stick_turn(0.5, 0.0) < 0.36);
     // Turn is continuous across the dead-zone edge.
-    CHECK(stick_turn(0.26, 0.0) < 0.02);
+    // Response curve (C3): small but not zero just past the edge, rises faster early.
+    CHECK(stick_turn(0.26, 0.0) > 0.02 && stick_turn(0.26, 0.0) < 0.08);
+    CHECK(stick_turn(0.30, 0.0) > 0.12);              // was 0.07
+    CHECK(stick_turn(0.5, 0.0) > 0.45 && stick_turn(0.5, 0.0) < 0.53);  // was 0.33
+    CHECK(stick_turn(0.4, 0.0) > stick_turn(0.3, 0.0));  // still monotonic
     CHECK(!stick_thrust(-0.71, -0.71));  // 45 degrees: turning, not thrusting
     CHECK(stick_thrust(0.0, -0.9));
     CHECK(stick_thrust(-0.3, -0.9));     // ~18 degrees off up
@@ -790,9 +793,10 @@ TEST(ls04_ls05_rules)
     Game e(1440, 900, 6);
     e.begin(GameMode::Endless);
     CHECK(e.lives() == kStartLives);
-    CHECK(pod_fire_gap(1) > pod_fire_gap(2) && pod_fire_gap(2) > pod_fire_gap(3));
+    // Motherships 2-4 were eased (B1): their pods fire no more often than the first ones.
+    CHECK(pod_fire_gap(2) >= pod_fire_gap(1) && pod_fire_gap(3) >= pod_fire_gap(1));
     CHECK(pod_fire_gap(30) >= 3.2 - 1e-9);
-    CHECK(enemy_shot_speed(1) == 300.0 && enemy_shot_speed(30) <= 360.0);
+    CHECK(enemy_shot_speed(1) == 300.0 && enemy_shot_speed(30) <= 400.0);  // keeps rising past sector 5 (B4)
 }
 
 // LS-19: mothership parts pay a graze once, so circling a boss is no farm.

@@ -22,7 +22,7 @@ TEST(new_enemy_each_early_wave)
     CHECK(wave_plan(4).gyros == 0 && wave_plan(5).gyros > 0);
     CHECK(wave_plan(kFirstPrismWave - 1).prisms == 0 && wave_plan(kFirstPrismWave).prisms == 1);  // one slow Prism well before the first boss
     CHECK(wave_plan(kFirstPrismWave).prism_fire > 4.0);  // the first Prism is slow
-    CHECK(wave_plan(3).prism_fire > 3.5);
+    CHECK(wave_plan(3).prism_fire > 3.0);  // waves 3-4 fire a little sooner now (P1)
 }
 
 TEST(difficulty_never_eases)
@@ -34,8 +34,12 @@ TEST(difficulty_never_eases)
         const WavePlan a = wave_plan(w), b = wave_plan(w + 1), c = wave_plan(w + kWavesPerSector);
         CHECK(b.total() >= a.total());
         CHECK(b.crate_chance >= a.crate_chance);
-        CHECK(c.speed >= a.speed - 1e-9);
-        CHECK(c.prism_fire <= a.prism_fire + 1e-9);
+        // From wave 11 each sector theme shapes its waves (P2), so speed and
+        // Prism pacing may differ between sectors; the totals still never drop.
+        if (w < 11) {
+            CHECK(c.speed >= a.speed - 1e-9);
+            CHECK(c.prism_fire <= a.prism_fire + 1e-9);
+        }
         if (wave_in_sector(w) < kWavesPerSector - 1) {
             CHECK(b.speed >= a.speed);
             CHECK(b.prism_fire <= a.prism_fire);
@@ -148,6 +152,33 @@ TEST(resize_keeps_things_inside)
     g.resize(1600, 900);
     for (const auto &e : g.enemies()) CHECK(e.pos.x >= 0 && e.pos.x < 1600);
     CHECK(g.world_w() == 1600);
+}
+
+TEST(early_waves_and_pre_boss_waves_add_pressure)
+{
+    CHECK(wave_plan(3).prisms == 2 && wave_plan(4).prisms == 2);  // P1: a second Prism in waves 3-4
+    CHECK(wave_plan(3).prism_fire < wave_plan(2).prism_fire);
+    CHECK(wave_plan(9).prism_fire < wave_plan(8).prism_fire * 0.85);    // the wave before boss 2 fires sooner
+    CHECK(wave_plan(14).prism_fire < wave_plan(13).prism_fire * 0.85);  // before boss 3
+    CHECK(wave_plan(19).prism_fire < wave_plan(18).prism_fire);
+}
+
+TEST(late_sectors_vary_their_mix_by_theme)
+{
+    // Two waves in the same slot of different late sectors differ in mix.
+    int differing = 0;
+    for (int s = 3; s < 8; ++s) {
+        const WavePlan a = wave_plan(s * 5 - 3), b = wave_plan((s + 1) * 5 - 3);
+        if (a.cubes != b.cubes || a.frames != b.frames || a.spikers != b.spikers || a.hexes != b.hexes || a.gyros != b.gyros ||
+            a.prisms != b.prisms)
+            ++differing;
+    }
+    CHECK(differing >= 4);
+    // Totals stay the same as the unshaped plan (trades only).
+    for (int w = 11; w <= 40; ++w) if (!boss_wave(w)) CHECK(wave_plan(w).total() >= wave_plan(10).total());
+    CHECK(intro_time(1) < kIntroTime && intro_time(3) < kIntroTime && intro_time(4) == kIntroTime);
+    CHECK(enemy_shot_speed(5) == enemy_shot_speed(4) + 6.0 || enemy_shot_speed(5) == 312.0);
+    CHECK(enemy_shot_speed(8) > 330.0);
 }
 
 TEST_MAIN()

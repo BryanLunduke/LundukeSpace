@@ -20,6 +20,7 @@
 #pragma once
 
 #include "game.hpp"
+#include "sfx.hpp"
 
 #include <cstdint>
 #include <mutex>
@@ -81,12 +82,22 @@ class Synth {
 public:
     explicit Synth(int rate = 44100) : rate_(rate) {}
     void trigger(Event e, Cue c = {});
+    // Menu move / select / back (deep, short).
+    void trigger_menu(MenuCue c);
     void add(const Voice &v);
     // Mix n mono samples (the stereo mix folded down; thread safe).
     void render(float *out, int n);
     // Mix n interleaved stereo frames (2n floats).
     void render_stereo(float *lr, int frames);
     size_t active() const;  // effect voices playing
+    // A rendered deep effect being played back (resampled for Doppler pitch).
+    struct Clip {
+        const std::vector<float> *data = nullptr;
+        double pos = 0.0;   // fractional sample index
+        double step = 1.0;  // playback rate (pitch)
+        double gl = 1.0, gr = 1.0;
+        int prio = 0;
+    };
     // Effect voices are capped at kMaxEffectVoices; a new one past the cap takes
     // over the most finished voice of the same or lower priority.
     static constexpr size_t kMaxEffectVoices = 32;
@@ -112,6 +123,7 @@ private:
     int rate_;
     mutable std::mutex mu_;
     std::vector<Voice> voices_;
+    std::vector<Clip> clips_;
     std::vector<Voice> music_;
     std::vector<float> mono_scratch_;  // render()'s stereo mix, reused
     double music_vol_ = 0.7, sfx_vol_ = 0.8;

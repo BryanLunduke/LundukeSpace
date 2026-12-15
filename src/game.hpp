@@ -64,8 +64,11 @@ const char *mode_id(GameMode m);     // "endless", "attack", "gauntlet", "bossru
 const char *mode_blurb(GameMode m);  // one line for the menu
 GameMode parse_mode(const std::string &id);
 GameMode cycle_mode(GameMode m, int dir);
-constexpr double kAttackTime = 180.0;     // score attack: three minutes...
-constexpr double kAttackWaveTime = 10.0;  // ...plus ten seconds per wave cleared
+constexpr double kAttackTime = 150.0;     // score attack: two and a half minutes (was 180, B2)...
+constexpr double kAttackWaveTime = 8.0;   // ...plus eight seconds per wave cleared (was 10, B2)
+constexpr double kAttackDeathPenalty = 15.0;  // score attack: each ship lost costs this many seconds (B2)
+constexpr long kAttackComboMult = 2;          // score attack: combo bonuses count double (B2)
+constexpr long kAttackAccuracyWeight = 10;    // score attack: plus wave clear bonuses x accuracy x this (B2)
 constexpr int kGauntletWaves = 10;        // gauntlet: waves 1-10, two motherships
 constexpr int kBossRushBosses = 4;        // boss rush: the first four motherships back to back
 int mode_first_wave(GameMode m);
@@ -251,7 +254,10 @@ enum Pal { kWhite, kGreen, kRed, kBlue, kCyan, kYellow, kOrange, kPalCount };
 int kind_color(Kind k);
 
 // Timing and scoring knobs for the added retro-arcade rules.
-inline constexpr double kIntroTime = 2.0;       // "WAVE N" before the enemies arrive
+inline constexpr double kIntroTime = 2.0;
+inline constexpr double kEarlyIntroTime = 1.2;  // waves 1-3: shorter intro (P3)
+// The wave intro's length for a wave.
+double intro_time(int wave);       // "WAVE N" before the enemies arrive
 inline constexpr double kRestTime = 1.4;        // quiet beat after a clear
 inline constexpr int kGrazePoints = 200;      // was 25 (LS-19)
 inline constexpr double kGrazeRearm = 2.0;    // an enemy pays a graze again after this many seconds (LS-19)
@@ -377,6 +383,7 @@ constexpr double kSlowFactor = 0.3;
 inline constexpr double kSlowTime = 0.9;  // real seconds
 
 inline constexpr int kStartLives = 3;
+inline constexpr int kGauntletLives = 1;  // Gauntlet starts with fewer ships (B3)
 inline constexpr int kMaxLives = 6;
 // Extra ships at 30,000, 100,000 and 200,000, then every kExtraLifeEvery
 // (was 20k/50k/100k + 35k: ten extra ships a run for an average player).
@@ -387,12 +394,12 @@ inline constexpr long kExtraLifeEvery = 150000;
 // targets, not a wall of shots. The core fires every kCoreShieldedGap seconds
 // behind its shield and kCoreExposedGap once open, times kCoreSectorSlow for
 // sectors 1, 2 and 3+; its open fan is at most kCoreFanMax shots.
-inline constexpr double kPodFireGap[3] = {5.2, 4.4, 3.8};
+inline constexpr double kPodFireGap[3] = {5.2, 5.2, 5.4};  // sectors 2 and 3+ eased (B1)
 inline constexpr int kPodFireFull = 4;
 inline constexpr double kPodFirstShot = 2.0;  // seconds after arrival before the first pod fires
 inline constexpr double kCoreShieldedGap = 3.6;
 inline constexpr double kCoreExposedGap = 2.4;
-inline constexpr double kCoreSectorSlow[3] = {1.5, 1.3, 1.1};
+inline constexpr double kCoreSectorSlow[3] = {1.5, 1.45, 1.3};  // sectors 2 and 3+ eased (B1)
 inline constexpr int kCoreFanMax = 6;
 inline constexpr int kFirstCoreFan = 4;  // the first mothership's open fan (then 4 + sector, to kCoreFanMax)
 // Core shots leave the muzzle at kLaunchSpeed of full speed and reach it over
@@ -402,7 +409,7 @@ inline constexpr double kLaunchTime = 0.4;
 inline constexpr double kLaunchSpeed = 0.45;
 // Pod shot speed as a share of the sector's shot speed, sectors 1..4 (then 1):
 // the shielded phase was where most mothership deaths came from.
-inline constexpr double kPodShotSpeed[4] = {0.65, 0.8, 0.86, 0.92};
+inline constexpr double kPodShotSpeed[4] = {0.65, 0.72, 0.78, 0.84};  // sectors 2-4 eased (B1)
 // Within a sector the waves climb toward the mothership: enemy speed is
 // multiplied, and the Prism fire gap divided, by kSectorRamp[wave in sector - 1],
 // so the waves before a boss lead up to it instead of a flat run and a wall.
@@ -416,7 +423,10 @@ inline constexpr long kLifeAtCapPoints = 5000;
 inline constexpr bool kGauntletScoreLives = false;
 // The score counter stops here (nine digits, as the table stores).
 inline constexpr long kMaxScore = 999999999L;
-inline constexpr int kBossRushLives = 5;  // Boss Rush starts with more ships, no waves to earn them (LS-05)
+inline constexpr int kBossRushLives = 3;  // was 5 (B3: Boss Rush was won by almost every shield user)
+// Gauntlet and Boss Rush: shooters fire this much sooner and shots fly this much faster (B3).
+inline constexpr double kModeFireGap = 0.75;
+inline constexpr double kModeShotSpeed = 1.12;
 inline constexpr int kMaxPlayerBullets = 5;
 inline constexpr double kShipRadius = 14.0;
 
@@ -532,6 +542,9 @@ public:
     long shots() const { return shots_; }
     double play_time() const { return play_time_; }
     double lurk_time() const { return lurk_t_; }      // seconds in play since the last kill
+    // Mode pressure for Gauntlet and Boss Rush (B3): 1 in Endless and Score Attack.
+    double mode_fire_scale() const;
+    double mode_shot_scale() const;
     bool lurking() const { return lurk_t_ >= kLurkTime; }
     void resize(double w, double h);
 

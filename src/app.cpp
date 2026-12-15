@@ -412,6 +412,9 @@ void App::leave_run(bool restart)
 void App::tick(const Pad &pad)
 {
     events_.clear();
+    menu_cues_.clear();
+    const Screen menu_screen_before = screen_;
+    const int menu_before = menu_, option_before = option_, pause_before = pause_menu_;
     screen_t_ += kStep;
     extra_flash_ = std::max(0.0, extra_flash_ - kStep);
     const bool moved = pad.any || pad.up || pad.down || pad.left || pad.right || pad.confirm || pad.back;
@@ -588,6 +591,22 @@ void App::tick(const Pad &pad)
         }
         break;
     }
+    }
+    // Menu sounds: a move when the highlight changes, select on confirm (or a
+    // left/right change), back on back / leaving a screen backwards.
+    if (menu_screen_before != Screen::Play && menu_screen_before != Screen::Demo) {
+        const bool moved = menu_ != menu_before || option_ != option_before || pause_menu_ != pause_before;
+        const bool lr = pad.left || pad.right;
+        if (pad.back && menu_screen_before != Screen::Title) {
+            menu_cues_.push_back(MenuCue::Back);
+        } else if (pad.confirm || (lr && (menu_screen_before == Screen::Title || menu_screen_before == Screen::Options)) ||
+                   (menu_screen_before == Screen::Pause && pad.pause)) {
+            menu_cues_.push_back(menu_screen_before == Screen::Pause && pad.pause && !pad.confirm ? MenuCue::Back : MenuCue::Select);
+        } else if (moved) {
+            menu_cues_.push_back(MenuCue::Move);
+        }
+    } else if (menu_screen_before == Screen::Play && pad.pause) {
+        menu_cues_.push_back(MenuCue::Select);
     }
 }
 

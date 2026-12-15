@@ -43,6 +43,7 @@ TEST(accuracy_bonus_tiers)
     CHECK(accuracy_percent(10, 15) == 100);  // never above 100
     CHECK(accuracy_bonus(7, 7) == 0);        // too few shots to judge
     CHECK(accuracy_bonus(10, 4) == 0);
+    CHECK(accuracy_bonus(20, 9) == 250);   // 45% now pays (was 50%, B5)
     CHECK(accuracy_bonus(10, 5) == 250);
     CHECK(accuracy_bonus(20, 13) == 500);
     CHECK(accuracy_bonus(20, 16) == 1000);
@@ -762,6 +763,44 @@ TEST(every_new_visual_draws_without_error)
         cairo_surface_destroy(s);
     }
     CHECK(g->phase() == Phase::Rest || g->phase() == Phase::WaveIntro);
+}
+
+// Dec 14 test pass, group 5 (G1, G2).
+static long count_shots(Game &g, bool held, double secs, long *dry)
+{
+    long shots = 0;
+    for (int i = 0; i < int(secs * 60 + 0.5); ++i) {
+        g.set_invulnerable(5);
+        Input in;
+        in.fire = held || i % 2 == 0;  // held, or a tap every other step
+        g.step(in);
+        for (Event e : g.events()) {
+            if (e == Event::PlayerShot) ++shots;
+            if (e == Event::DryFire && dry) ++*dry;
+        }
+    }
+    return shots;
+}
+
+TEST(tap_and_hold_share_one_fire_gap)
+{
+    Game a = playing(5), b = playing(5);
+    const long held = count_shots(a, true, 0.6, nullptr);
+    const long tapped = count_shots(b, false, 0.6, nullptr);
+    CHECK(held == tapped);
+    CHECK(held >= 4);
+}
+
+TEST(dry_fire_click_only_on_a_fresh_press)
+{
+    Game h = playing(6);
+    long dry_held = 0;
+    count_shots(h, true, 2.0, &dry_held);
+    CHECK(dry_held <= 1);  // only the press that started the hold
+    Game t = playing(6);
+    long dry_taps = 0;
+    count_shots(t, false, 2.0, &dry_taps);
+    CHECK(dry_taps > dry_held);  // each fresh press with every shot out clicks
 }
 
 TEST_MAIN()
