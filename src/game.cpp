@@ -20,7 +20,6 @@ constexpr double kDrag = 0.42;           // velocity *= exp(-kDrag * dt)
 constexpr double kBulletSpeed = 660.0;
 constexpr double kBulletLife = 0.9;
 constexpr double kFireGap = 0.12;        // minimum gap between presses
-constexpr double kAutoFire = 0.26;       // gap while the button is held
 constexpr double kShieldRadius = 27.0;
 constexpr double kShieldDrain = 0.5;     // per second while held
 constexpr double kShieldRecharge = 0.08;  // was 0.09 (LS-04)
@@ -1320,14 +1319,13 @@ void Game::update_ships(const Input &in)
         turn = clamp(angle_diff(ship_.angle, in.steer) * kSteerGain, -1.0, 1.0);
     }
     const double drag = std::exp(-kDrag * dt_);
-    // A fresh press fires once the short press gap has passed; a held button
-    // repeats at kAutoFire. A press made with every shot out waits up to
+    // A fresh press and a held button both fire at kFireGap (G1: one gap for
+    // tap and hold). A press made with every shot out waits up to
     // kFireBuffer for one to land instead of being lost.
     const bool press = in.fire && !fire_held_;
     if (press) fire_buffer_ = kFireBuffer;
     bool want_fire = false;
-    if (fire_buffer_ > 0.0 && ship_.fire_cool <= kAutoFire - kFireGap) want_fire = true;
-    else if (in.fire && fire_held_ && ship_.fire_cool <= 0.0) want_fire = true;
+    if (ship_.fire_cool <= 0.0 && (fire_buffer_ > 0.0 || in.fire)) want_fire = true;
     fire_held_ = in.fire;
 
     ship_.angle += turn * kTurnRate * dt_;
@@ -1343,7 +1341,7 @@ void Game::update_ships(const Input &in)
     ship_.fire_cool = std::max(0.0, ship_.fire_cool - dt_);
     if (want_fire) {
         if (try_fire()) {
-            ship_.fire_cool = kAutoFire;
+            ship_.fire_cool = kFireGap;
             fire_buffer_ = 0.0;
         } else if (press) {
             events_.push_back(Event::DryFire);  // a soft click: every shot is out
