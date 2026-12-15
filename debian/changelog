@@ -1,3 +1,29 @@
+lunduke-space (0.1.1-2) unstable; urgency=medium
+
+  * Packaging revision for the PR #9 changes (nine commits since the
+    0.1.1-1 package, which was built from main 556b6492). The upstream
+    version stays 0.1.1.
+  * Sound: a new deep effect set rendered in code (src/sfx.cpp, no audio
+    files), with low sine and triangle bodies, pitch drops and low-passed
+    noise. Menus get soft move, select and back cues. Sound is now on by
+    default for new settings files; a saved SOUND choice is kept. The
+    engine drone is a soft sine.
+  * Modes: Score Attack runs a shorter clock (2.5 minutes, plus 8 seconds
+    per wave cleared) with a 15 second penalty for each ship lost, combos
+    count double, and clear bonuses scale with accuracy (lower accuracy
+    tiers). Gauntlet starts with one ship and Boss Rush with three, there
+    are no extra ships in the challenge modes, and their shooters are
+    faster. The title blurbs describe the new rules.
+  * Balance: more pressure in waves 3-4 and before each mothership, easier
+    motherships 2-4, late sectors vary their enemy mix by theme, enemy
+    shots get faster past sector 5, and waves 1-3 have shorter intros.
+  * Firing and controls: one fire gap for a tap and for a held button, the
+    dry-fire click plays only on a fresh press, drag is raised to 0.6, and
+    the stick turn response has a curve past the dead zone.
+  * README updated for the new sound, modes and scoring.
+
+ -- Lunduke Journal <bryan@lunduke.com>  Tue, 15 Dec 2026 12:42:50 -0600
+
 lunduke-space (0.1.1-1) unstable; urgency=medium
 
   * New upstream release 0.1.1: the December fixes (PR #7), 6 commits since
