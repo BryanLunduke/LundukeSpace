@@ -55,7 +55,8 @@ Scoring extras, all built on the same verbs (turn, thrust, fire, shield):
   screen tints red (LAST SHIP). All of it follows the shake/flicker toggle.
 - **Modes**: left/right on PLAY picks **ENDLESS** (the classic run),
   **SCORE ATTACK** (two and a half minutes, plus 8 seconds per wave cleared;
-  each ship lost costs 15 seconds; the clock stops between waves), **GAUNTLET** (waves 1-10 and two motherships, starting with one ship)
+  each ship lost costs 15 seconds; combos count double and each cleared wave
+  adds its clear bonuses x your accuracy x 10; the clock stops between waves), **GAUNTLET** (waves 1-10 and two motherships, starting with one ship)
   or **BOSS RUSH** (the first four motherships back to back, starting with
   three ships). Each mode keeps
   its own high-score table.

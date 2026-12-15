@@ -1154,7 +1154,8 @@ void Game::family_kill(const Enemy &dead)
             f.done = true;
             chain_ = (play_time_ - chain_t_ <= kChainWindow) ? std::min(chain_ + 1, kMaxChain) : 1;
             chain_t_ = play_time_;
-            const long bonus = kComboBase * chain_;
+            long bonus = kComboBase * chain_;
+            if (mode_ == GameMode::ScoreAttack) bonus *= kAttackComboMult;  // combos weigh more in score attack (B2)
             add_score(bonus);
             popup(dead.pos, PopupKind::Combo, bonus, chain_);
             events_.push_back(Event::Combo);
@@ -1682,6 +1683,12 @@ void Game::clear_wave()
     events_.push_back(Event::WaveClear);
     if (tally_.accuracy_bonus > 0 || tally_.sector_bonus > 0) events_.push_back(Event::Bonus);
     add_score(tally_.wave_bonus + tally_.accuracy_bonus + tally_.sector_bonus);
+    if (mode_ == GameMode::ScoreAttack && tally_.shots >= 8) {
+        // Score attack: the wave's clear bonuses scale with its accuracy (B2).
+        const long skill = (tally_.wave_bonus + tally_.sector_bonus) * tally_.percent / 100 * kAttackAccuracyWeight;
+        tally_.accuracy_bonus += skill;
+        add_score(skill);
+    }
     wave_shots_ = wave_hits_ = 0;
     enemies_.clear();  // any Crate still crossing leaves with the wave
     bullets_.erase(std::remove_if(bullets_.begin(), bullets_.end(), [](const Bullet &b) { return b.hostile; }), bullets_.end());

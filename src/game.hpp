@@ -67,6 +67,8 @@ GameMode cycle_mode(GameMode m, int dir);
 constexpr double kAttackTime = 150.0;     // score attack: two and a half minutes (was 180, B2)...
 constexpr double kAttackWaveTime = 8.0;   // ...plus eight seconds per wave cleared (was 10, B2)
 constexpr double kAttackDeathPenalty = 15.0;  // score attack: each ship lost costs this many seconds (B2)
+constexpr long kAttackComboMult = 2;          // score attack: combo bonuses count double (B2)
+constexpr long kAttackAccuracyWeight = 10;    // score attack: plus wave clear bonuses x accuracy x this (B2)
 constexpr int kGauntletWaves = 10;        // gauntlet: waves 1-10, two motherships
 constexpr int kBossRushBosses = 4;        // boss rush: the first four motherships back to back
 int mode_first_wave(GameMode m);

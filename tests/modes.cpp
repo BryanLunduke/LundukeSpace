@@ -358,4 +358,25 @@ TEST(challenge_modes_start_with_fewer_ships_and_press_harder)
     }
 }
 
+TEST(score_attack_weights_combos_and_accuracy)
+{
+    // Accuracy scaling on the clear bonuses: a 50% wave earns half of the scaled bonus.
+    Game a(1440, 900, 41);
+    a.begin(GameMode::ScoreAttack);
+    a.set_phase(Phase::Playing);
+    a.clear_enemies();
+    a.set_wave_tally(20, 10);
+    a.step(Input{});
+    const ClearTally ta = a.tally();
+    CHECK(ta.accuracy_bonus == accuracy_bonus(20, 10) + (ta.wave_bonus + ta.sector_bonus) * 50 / 100 * kAttackAccuracyWeight);
+    Game e(1440, 900, 41);
+    e.begin(GameMode::Endless);
+    e.set_phase(Phase::Playing);
+    e.clear_enemies();
+    e.set_wave_tally(20, 10);
+    e.step(Input{});
+    CHECK(e.tally().accuracy_bonus == accuracy_bonus(20, 10));
+    CHECK(kAttackComboMult == 2);
+}
+
 TEST_MAIN()
