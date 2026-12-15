@@ -66,8 +66,48 @@ WavePlan wave_plan(int wave)
     const double ramp = kSectorRamp[wave_in_sector(w) - 1];
     p.speed = std::min(kMaxPlanSpeed, p.speed * ramp);
     p.prism_fire = std::max(1.2, p.prism_fire / ramp);
+    // Late variety (P2): once the counts have filled up (wave 11 on), each
+    // sector theme trades enemies for others and shapes its waves differently,
+    // so later sectors do not all play alike. Trades keep the total.
+    if (w >= 11 && !boss_wave(w)) {
+        const int th = sector_theme(sector_of(w));
+        const int slot = wave_in_sector(w);  // 1..4
+        auto trade = [&](int &from, int &to, int n) {
+            n = std::min(n, from);
+            from -= n;
+            to += n;
+        };
+        switch (th) {
+        case 0:  // swarms of small splitters
+            trade(p.frames, p.cubes, 2);
+            break;
+        case 1:  // hunter packs (Spikers shatter into Shards, Hexes release Darts)
+            trade(p.cubes, p.spikers, 2);
+            if (slot >= 3) trade(p.frames, p.hexes, 1);
+            break;
+        case 2:  // gun lines: more Prisms, fewer bodies
+            trade(p.cubes, p.prisms, 1);
+            p.prism_fire = std::max(1.0, p.prism_fire * 0.92);
+            break;
+        case 3:  // fast curving Gyros, more of them later in the sector
+            trade(p.cubes, p.gyros, slot);
+            p.speed = std::min(kMaxPlanSpeed, p.speed * 1.05);
+            break;
+        case 4:  // big splitting Frames and Hexes
+            trade(p.cubes, p.frames, 2);
+            trade(p.spikers, p.hexes, 1);
+            break;
+        default:  // mixed rush, faster
+            trade(p.frames, p.gyros, 1);
+            trade(p.cubes, p.spikers, 1);
+            p.speed = std::min(kMaxPlanSpeed, p.speed * 1.08);
+            break;
+        }
+    }
     return p;
 }
+
+double intro_time(int wave) { return wave <= 3 ? kEarlyIntroTime : kIntroTime; }
 
 double kind_radius(Kind k, int size)
 {
@@ -149,7 +189,14 @@ double pod_fire_gap(int sector)
     for (int i = 0; i < n; ++i) firing += pod_fires(i) ? 1 : 0;
     return kPodFireGap[std::min(s, 3) - 1] * std::max(1.0, double(firing) / kPodFireFull);
 }
-double enemy_shot_speed(int sector) { return std::min(360.0, 300.0 + 6.0 * std::max(0, sector - 3)); }
+// 300 up to sector 3, +6 a sector to 360 at sector 13; past sector 5 expert runs
+// keep meeting faster shots, +4 a sector more, capped at 400 (B4).
+double enemy_shot_speed(int sector)
+{
+    const int s = std::max(1, sector);
+    const double base = std::min(360.0, 300.0 + 6.0 * std::max(0, s - 3));
+    return std::min(400.0, base + 4.0 * std::max(0, s - 5));
+}
 
 BossTrait boss_trait(int sector) { return BossTrait(sector_theme(sector)); }
 
@@ -1840,7 +1887,7 @@ void Game::switch_phase()
     const bool fire_edge = fire_edge_;
     switch (phase_) {
     case Phase::WaveIntro:
-        if (phase_t_ >= kIntroTime) {
+        if (phase_t_ >= intro_time(wave_)) {
             spawn_wave_enemies();
             phase_ = Phase::Playing;
             phase_t_ = 0.0;

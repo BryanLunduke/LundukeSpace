@@ -251,7 +251,10 @@ enum Pal { kWhite, kGreen, kRed, kBlue, kCyan, kYellow, kOrange, kPalCount };
 int kind_color(Kind k);
 
 // Timing and scoring knobs for the added retro-arcade rules.
-inline constexpr double kIntroTime = 2.0;       // "WAVE N" before the enemies arrive
+inline constexpr double kIntroTime = 2.0;
+inline constexpr double kEarlyIntroTime = 1.2;  // waves 1-3: shorter intro (P3)
+// The wave intro's length for a wave.
+double intro_time(int wave);       // "WAVE N" before the enemies arrive
 inline constexpr double kRestTime = 1.4;        // quiet beat after a clear
 inline constexpr int kGrazePoints = 200;      // was 25 (LS-19)
 inline constexpr double kGrazeRearm = 2.0;    // an enemy pays a graze again after this many seconds (LS-19)

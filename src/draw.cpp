@@ -1067,7 +1067,7 @@ double letterbox_amount(const Game &g)
     if (g.phase() == Phase::Tunnel) return ease(g.tunnel() / 0.08) * ease((1.0 - g.tunnel()) / 0.05 + 0.3);
     if (g.phase() == Phase::WaveIntro && sector_start(g.wave())) {
         const double pt = g.phase_time();
-        return ease(pt / 0.35) * ease((kIntroTime - pt) / 0.45);
+        return ease(pt / 0.35) * ease((intro_time(g.wave()) - pt) / 0.45);
     }
     return 0.0;
 }
@@ -1211,7 +1211,7 @@ void banner(Lines &L, const View &v, const Game &g, double t, bool tips)
     const double cx = v.w * 0.5;
     if (g.phase() == Phase::WaveIntro) {
         const double pt = g.phase_time();
-        const double a = std::max(0.0, std::min(1.0, pt * 3.0) * std::min(1.0, (kIntroTime - pt) * 3.0));
+        const double a = std::max(0.0, std::min(1.0, pt * 3.0) * std::min(1.0, (intro_time(g.wave()) - pt) * 3.0));
         // "WAVE N" punches in large and settles; flanking rules sweep out from it.
         const double pop = std::max(0.0, 1.0 - pt * 4.0);
         const double size = 44 + 24 * pop * pop;
@@ -1837,7 +1837,7 @@ void boss_arrival(Lines &L, const View &v, const Game &g, double t)
 {
     if (!g.boss_incoming()) return;
     const double pt = g.phase_time();
-    const double k = std::clamp((pt - 0.3) / (kIntroTime - 0.3), 0.0, 1.0);
+    const double k = std::clamp((pt - 0.3) / (intro_time(g.wave()) - 0.3), 0.0, 1.0);
     if (k <= 0.0) return;
     const Vec2 at = g.boss_arrival();
     const double ease = 1.0 - (1.0 - k) * (1.0 - k);

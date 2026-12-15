@@ -793,7 +793,7 @@ TEST(ls04_ls05_rules)
     // Motherships 2-4 were eased (B1): their pods fire no more often than the first ones.
     CHECK(pod_fire_gap(2) >= pod_fire_gap(1) && pod_fire_gap(3) >= pod_fire_gap(1));
     CHECK(pod_fire_gap(30) >= 3.2 - 1e-9);
-    CHECK(enemy_shot_speed(1) == 300.0 && enemy_shot_speed(30) <= 360.0);
+    CHECK(enemy_shot_speed(1) == 300.0 && enemy_shot_speed(30) <= 400.0);  // keeps rising past sector 5 (B4)
 }
 
 // LS-19: mothership parts pay a graze once, so circling a boss is no farm.
