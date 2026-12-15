@@ -322,8 +322,8 @@ const char *mode_blurb(GameMode m)
 {
     switch (m) {
     case GameMode::Endless: return "THE CLASSIC RUN: SECTOR AFTER SECTOR UNTIL THE LAST SHIP";
-    case GameMode::ScoreAttack: return "THREE MINUTES, PLUS 10 SECONDS FOR EVERY WAVE CLEARED";
-    case GameMode::Gauntlet: return "WAVES 1 TO 10 AND TWO MOTHERSHIPS: CLEAR THEM ALL";
+    case GameMode::ScoreAttack: return "150 SECONDS, PLUS 8 PER WAVE CLEARED; A LOST SHIP COSTS 15";
+    case GameMode::Gauntlet: return "WAVES 1 TO 10 AND TWO MOTHERSHIPS, ONE SHIP: CLEAR THEM ALL";
     case GameMode::BossRush: return "THE FIRST FOUR MOTHERSHIPS, BACK TO BACK";
     }
     return "";
