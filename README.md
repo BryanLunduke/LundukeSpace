@@ -7,8 +7,9 @@ for every word and number. There are no sprites, bitmaps, textures or font
 files in the game itself. The Windows package includes one generated `.ico`
 for the executable, painted from the same vector ship model by `tools/make-icon`.
 
-Targets: LCOS (Debian package), Windows x86_64 (cross-built zip) and the
-Steam Deck (Linux x86_64 with a Steam Input layout).
+Targets: LCOS (Debian package), Windows x86_64 (cross-built zip), the
+Steam Deck (Linux x86_64 with a Steam Input layout) and macOS (native
+`.app` bundle).
 
 ## Play
 
@@ -178,14 +179,18 @@ Same stack as Lunduke City 2: C++17, Meson and Ninja, SDL3 and cairo.
   an MSYS2 sysroot, tests under Wine, zip in `build-windows/dist/`).
 - Steam Deck: `packaging/deck/build-deck.sh` (tarball with bundled SDL3 and
   cairo, Steam Input layouts in `steam_input/`).
+- macOS: `packaging/macos/build-macos.sh` (native `.app` with bundled SDL3
+  and cairo; zip in `build-macos/`). Run it for a milestone Mac build, not
+  on every commit. See `packaging/macos/README.md`.
 
 To regenerate the Windows icon from the vector ship model:
 
     meson compile -C build make-icon
     ./build/tools/make-icon data/windows/lunduke-space.ico
 
-Scores and settings live in `~/.local/share/lunduke-space/` on Linux and
-`%APPDATA%\lunduke-space\` on Windows.
+Scores and settings live in `~/.local/share/lunduke-space/` on Linux,
+`%APPDATA%\lunduke-space\` on Windows, and
+`~/Library/Application Support/lunduke-space/` on macOS.
 
 ## Licence
 
