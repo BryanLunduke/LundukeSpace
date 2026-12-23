@@ -356,6 +356,7 @@ void App::start_game()
 {
     save_settings();
     game_ = std::make_unique<Game>(world_w_, kWorldH, seed_++);
+    hit_freeze_.reset();
     game_->set_cinematic(fx_);
     if (mode_ != GameMode::Endless) game_->begin(mode_);
     extra_flash_ = 0.0;
@@ -535,6 +536,11 @@ void App::tick(const Pad &pad)
             for (Event e : events_) {
                 if (e == Event::ExtraLife) extra_flash_ = 2.0;
             }
+            if (game_->hit_hold() > 0) {
+                if (!hit_freeze_) hit_freeze_ = std::make_unique<Game>(*game_);
+            } else {
+                hit_freeze_.reset();
+            }
             if (game_->phase() == Phase::GameOver) go(Screen::GameOver);
         }
         break;
@@ -559,6 +565,11 @@ void App::tick(const Pad &pad)
     case Screen::GameOver:
         if (game_) game_->step(Input{});  // let the wreckage drift
         game_advanced_ = game_ != nullptr;
+        if (game_ && game_->hit_hold() > 0) {
+            if (!hit_freeze_) hit_freeze_ = std::make_unique<Game>(*game_);
+        } else {
+            hit_freeze_.reset();
+        }
         if (screen_t_ > kGameOverHold || (screen_t_ > 1.0 && armed_ && pad.confirm)) finish_game();
         break;
     case Screen::Entry: {

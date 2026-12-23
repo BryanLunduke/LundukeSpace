@@ -103,6 +103,17 @@ WavePlan wave_plan(int wave)
             break;
         }
     }
+    // Late-sector extras, conservative: one tethered pair on wave 2 of sector 3+,
+    // and a gravity well on wave 3. Two cubes come out so the wave total holds.
+    if (w >= 12 && !boss_wave(w) && sector_of(w) >= 3) {
+        const int slot = wave_in_sector(w);
+        if (slot == 2) {
+            p.twins = 1;
+            p.cubes = std::max(0, p.cubes - 2);
+        } else if (slot == 3) {
+            p.well = true;
+        }
+    }
     return p;
 }
 
@@ -122,6 +133,7 @@ double kind_radius(Kind k, int size)
     case Kind::Crate: return size >= 2 ? 19 : 16;
     case Kind::Core: return kCoreRadius;
     case Kind::Pod: return kPodRadius;
+    case Kind::Tether: return 22;
     }
     return 10;
 }
@@ -140,6 +152,7 @@ int kind_points(Kind k, int size)
     case Kind::Crate: return 500;
     case Kind::Core: return 2000;
     case Kind::Pod: return 300;
+    case Kind::Tether: return 180;
     }
     return 0;
 }
@@ -197,7 +210,24 @@ double enemy_shot_speed(int sector)
     return std::min(400.0, base + 4.0 * std::max(0, s - 5));
 }
 
-BossTrait boss_trait(int sector) { return BossTrait(sector_theme(sector)); }
+bool apex_boss(int sector) { return std::max(1, sector) > 6; }
+
+BossTrait boss_trait(int sector)
+{
+    if (!apex_boss(sector)) return BossTrait(sector_theme(sector));
+    // Past sector 6 the mothership borrows two earlier signatures.
+    static const BossTrait kA[] = {BossTrait::Reverse, BossTrait::Split, BossTrait::Twin,
+                                   BossTrait::Seekers, BossTrait::Split, BossTrait::Twin};
+    return kA[(std::max(7, sector) - 7) % 6];
+}
+
+BossTrait boss_trait_b(int sector)
+{
+    if (!apex_boss(sector)) return BossTrait::Plain;
+    static const BossTrait kB[] = {BossTrait::Seekers, BossTrait::Jump, BossTrait::Reverse,
+                                   BossTrait::Jump, BossTrait::Seekers, BossTrait::Jump};
+    return kB[(std::max(7, sector) - 7) % 6];
+}
 
 const char *boss_trait_name(BossTrait t)
 {
@@ -227,6 +257,7 @@ double core_fan_spread(const Game &g, const Enemy &core)
 
 std::string boss_name(int sector)
 {
+    if (apex_boss(sector)) return "THE APEX";
     static const char *names[kThemeCount] = {"CARRIER ARGUS", "DREADNOUGHT VESTA", "HIVE OF KORR",
                                              "WARDEN NOX",    "THE OBSERVER",      "SOLAR TYRANT"};
     return names[sector_theme(sector)];
@@ -284,6 +315,7 @@ int kind_color(Kind k)
     case Kind::Crate: return kRed;
     case Kind::Core: return kOrange;
     case Kind::Pod: return kOrange;
+    case Kind::Tether: return kCyan;
     }
     return kWhite;
 }
@@ -389,6 +421,8 @@ void Game::resize(double w, double h)
     fix(punch_at_);
     fix(boss_at_);
     fix(trait_to_);
+    fix(trait2_to_);
+    fix(well_pos_);
     w_ = w;
     h_ = h;
 }
@@ -425,13 +459,15 @@ void Game::start_wave(int wave)
     gates_.clear();
     reserve_.clear();
     const struct { Kind k; int n; } roster[] = {{Kind::Cube, plan_.cubes},   {Kind::Frame, plan_.frames}, {Kind::Spiker, plan_.spikers},
-                                                {Kind::Hex, plan_.hexes},   {Kind::Gyro, plan_.gyros},   {Kind::Prism, plan_.prisms}};
+                                                {Kind::Hex, plan_.hexes},   {Kind::Gyro, plan_.gyros},   {Kind::Prism, plan_.prisms},
+                                                {Kind::Tether, plan_.twins}};
     for (const auto &r : roster) {
         if (r.n > 0 && !seen_[size_t(r.k)]) {
             seen_[size_t(r.k)] = true;
             new_kinds_.push_back(r.k);
         }
     }
+    well_on_ = false;
     lurk_t_ = 0.0;
     hunter_t_ = 0.0;
     // Reported at the end of the step that runs next (or this one), so a wave started
@@ -554,6 +590,11 @@ Enemy Game::make_enemy(Kind k, int size, Vec2 pos, Vec2 vel)
     if (k == Kind::Gyro) e.vrz = 5.0;
     if (k == Kind::Spiker || k == Kind::Shard) e.vrz = rng_.range(1.0, 2.0);
     if (k == Kind::Prism) e.timer = plan_.prism_fire * mode_fire_scale() * rng_.range(0.5, 1.0);
+    if (k == Kind::Tether) {
+        e.hp = kTetherHp;
+        e.orbit_w = kTetherSpin0;
+        e.vrz = rng_.range(1.4, 2.4);
+    }
     e.aim = std::nan("");
     return e;
 }
@@ -591,6 +632,71 @@ void Game::spawn_wave_enemies()
         enemies_.pop_back();
     }
     gate_timer_ = 2.5;
+    for (int i = 0; i < plan_.twins; ++i) spawn_tether_pair();
+    if (plan_.well) place_well();
+}
+
+void Game::spawn_tether_pair()
+{
+    const Vec2 c = ship_.pos;
+    Vec2 at{rng_.range(0, w_), rng_.range(0, h_)};
+    for (int tries = 0; tries < 64; ++tries) {
+        const Vec2 p{rng_.range(0, w_), rng_.range(0, h_)};
+        if (torus_distance(p, c, w_, h_) > 320) {
+            at = p;
+            break;
+        }
+    }
+    const Vec2 vel = from_angle(rng_.range(0, 2 * kPi)) * (rng_.range(38, 58) * plan_.speed);
+    const int id = next_pair_++;
+    const double phase = rng_.range(0, 2 * kPi);
+    for (int side = 0; side < 2; ++side) {
+        Enemy e = make_enemy(Kind::Tether, 1, at, vel);
+        e.pair = id;
+        e.orbit = phase + side * kPi;
+        e.orbit_w = kTetherSpin0;
+        e.pos = wrap_point(at + from_angle(e.orbit) * kTetherSpan, w_, h_);
+        e.prev_pos = e.pos;
+        enemies_.push_back(e);
+    }
+}
+
+void Game::place_well()
+{
+    well_on_ = true;
+    well_pos_ = {w_ * 0.5, h_ * 0.28};
+    double best = -1;
+    for (int tries = 0; tries < 48; ++tries) {
+        const Vec2 p{rng_.range(w_ * 0.18, w_ * 0.82), rng_.range(h_ * 0.18, h_ * 0.82)};
+        const double d = torus_distance(p, ship_.pos, w_, h_);
+        if (d > best) {
+            best = d;
+            well_pos_ = p;
+        }
+        if (d > 340) break;
+    }
+}
+
+Vec2 Game::well_accel(Vec2 p) const
+{
+    if (!well_on_) return {};
+    const Vec2 d = torus_delta(p, well_pos_, w_, h_);
+    const double r2 = dot(d, d);
+    const double r = std::sqrt(r2);
+    // The centre is not a parking spot: a deterministic outward nudge if anything
+    // sits on the singularity itself.
+    if (r < 1.0) return {kWellPush, 0.0};
+    const Vec2 toward = d * (1.0 / r);
+    double pull = std::min(kWellMaxAccel, kWellMass / (r2 + kWellSoft * kWellSoft));
+    if (r < kWellCore) {
+        // Fade the inward pull and add a small push-out, so an idle ship (and
+        // drifting enemies) slide off the centre instead of settling there.
+        pull *= r / kWellCore;
+        const double push = kWellPush * (1.0 - r / kWellCore);
+        const double net = std::clamp(pull - push, -kWellMaxAccel, kWellMaxAccel);
+        return toward * net;
+    }
+    return toward * pull;
 }
 
 // Arrive in the upper or lower band, well inside the screen, away from the ship,
@@ -621,6 +727,9 @@ void Game::spawn_boss()
     trait_t_ = kTraitFirst;
     trait_tele_ = 0.0;
     trait_slot_ = -1;
+    trait2_t_ = kTraitFirst + 3.2;
+    trait2_tele_ = 0.0;
+    trait2_slot_ = -1;
     ring_spin_ = ring_dir_ = 1.0;
     split_pending_ = false;
     twin_volley_ = 0;
@@ -689,7 +798,7 @@ void Game::update_boss(Enemy &core)
 {
     core.vel = rotate(core.vel, 0.12 * dt_);
     // REVERSING RING: the ring turns at ring_spin_ times its own rate (the core's rz carries the pods).
-    if (trait() == BossTrait::Reverse && core.half == 0) core.rz += (ring_spin_ - 1.0) * core.vrz * dt_;
+    if (has_trait(BossTrait::Reverse) && core.half == 0) core.rz += (ring_spin_ - 1.0) * core.vrz * dt_;
     if (phase_ != Phase::Playing || !ship_.alive) return;
     const double before = core.timer;
     core.timer -= dt_;
@@ -740,9 +849,29 @@ double Game::trait_charge() const
     return clamp(1.0 - trait_tele_ / kTraitTelegraph, 0.0, 1.0);
 }
 
+double Game::trait_charge_b() const
+{
+    if (trait2_tele_ <= 0.0) return 0.0;
+    return clamp(1.0 - trait2_tele_ / kTraitTelegraph, 0.0, 1.0);
+}
+
+Vec2 Game::trait_target() const
+{
+    if (trait() == BossTrait::Jump) return trait_to_;
+    if (trait_b() == BossTrait::Jump) return trait2_to_;
+    return trait_to_;
+}
+
+int Game::trait_slot() const
+{
+    if (trait() == BossTrait::Seekers) return trait_slot_;
+    if (trait_b() == BossTrait::Seekers) return trait2_slot_;
+    return trait_slot_;
+}
+
 bool Game::twin_active() const
 {
-    if (trait() != BossTrait::Twin) return false;
+    if (!has_trait(BossTrait::Twin)) return false;
     const Enemy *c = core();
     return c && c->half == 0 && pods_left() > 0;
 }
@@ -756,25 +885,33 @@ Vec2 Game::twin_pos() const
 
 // The mothership's signature move: signalled for kTraitTelegraph, then done.
 // Runs once per step, after every enemy has moved (it may add a core half).
+// An apex mothership runs two earlier signatures, staggered so both stay readable.
 void Game::update_trait(size_t core_index)
 {
-    Enemy &core = enemies_[core_index];
-    const BossTrait tr = trait();
-    if (tr == BossTrait::Reverse) {
+    const double reverse_tele = trait() == BossTrait::Reverse ? trait_tele_ : (trait_b() == BossTrait::Reverse ? trait2_tele_ : 0.0);
+    const double reverse_t = trait() == BossTrait::Reverse ? trait_t_ : (trait_b() == BossTrait::Reverse ? trait2_t_ : 0.0);
+    if (has_trait(BossTrait::Reverse)) {
         // Signalled: the ring slows to a stop. Then it spins back the other way, fast, easing to its normal rate.
         double target = ring_dir_;
-        if (trait_tele_ > 0.0) target = 0.0;
-        else if (trait_t_ > kReverseEvery - 2.0) target = ring_dir_ * kReverseBoost;
+        if (reverse_tele > 0.0) target = 0.0;
+        else if (reverse_t > kReverseEvery - 2.0) target = ring_dir_ * kReverseBoost;
         ring_spin_ += (target - ring_spin_) * std::min(1.0, 3.0 * dt_);
     }
+    update_one_trait(core_index, trait(), trait_t_, trait_tele_, trait_slot_, trait_to_);
+    if (trait_b() != BossTrait::Plain) update_one_trait(core_index, trait_b(), trait2_t_, trait2_tele_, trait2_slot_, trait2_to_);
+}
+
+void Game::update_one_trait(size_t core_index, BossTrait tr, double &trait_t, double &trait_tele, int &trait_slot, Vec2 &trait_to)
+{
+    Enemy &core = enemies_[core_index];
     if (phase_ != Phase::Playing || !ship_.alive) return;
     if (tr == BossTrait::Plain || tr == BossTrait::Twin) return;
     if (tr == BossTrait::Split) {
         // Started by damage (hit_part); the halves come apart when the warning ends.
         if (!split_pending_) return;
-        trait_tele_ -= dt_;
-        if (trait_tele_ <= 0.0) {
-            trait_tele_ = 0.0;
+        trait_tele -= dt_;
+        if (trait_tele <= 0.0) {
+            trait_tele = 0.0;
             split_pending_ = false;
             // split_core() adds the second half, which can move the vector:
             // `core` is not used after this.
@@ -782,17 +919,17 @@ void Game::update_trait(size_t core_index)
         }
         return;
     }
-    if (trait_tele_ > 0.0) {
-        trait_tele_ -= dt_;
-        if (trait_tele_ > 0.0) return;
-        trait_tele_ = 0.0;
+    if (trait_tele > 0.0) {
+        trait_tele -= dt_;
+        if (trait_tele > 0.0) return;
+        trait_tele = 0.0;
         if (tr == BossTrait::Reverse) {
             ring_dir_ = -ring_dir_;
             ring_spin_ = ring_dir_ * 0.3;
-            trait_t_ = kReverseEvery;
+            trait_t = kReverseEvery;
         } else if (tr == BossTrait::Seekers) {
             for (auto &p : enemies_) {
-                if (p.alive && p.kind == Kind::Pod && p.slot == trait_slot_ && !p.detached) {
+                if (p.alive && p.kind == Kind::Pod && p.slot == trait_slot && !p.detached) {
                     p.detached = true;
                     const Vec2 d = torus_delta(p.pos, ship_.pos, w_, h_);
                     p.vel = core.vel + d * (40.0 / std::max(1.0, length(d)));
@@ -801,13 +938,13 @@ void Game::update_trait(size_t core_index)
                     emit(Event::WarpIn, p.pos, p.vel);
                 }
             }
-            trait_slot_ = -1;
-            trait_t_ = kSeekEvery;
+            trait_slot = -1;
+            trait_t = kSeekEvery;
         } else if (tr == BossTrait::Jump) {
             // Only if the landing spot is still clear of the ship; otherwise wait for the next one.
-            if (torus_distance(trait_to_, ship_.pos, w_, h_) >= kJumpClear) {
+            if (torus_distance(trait_to, ship_.pos, w_, h_) >= kJumpClear) {
                 rings_.push_back({core.pos, 0.0, 0.5, core.radius * 2.6, kCyan});
-                core.pos = trait_to_;
+                core.pos = trait_to;
                 core.prev_pos = core.pos;
                 core.timer = std::max(core.timer, kCoreTelegraph + 0.6);
                 core.aim = std::nan("");
@@ -819,17 +956,18 @@ void Game::update_trait(size_t core_index)
                 rings_.push_back({core.pos, 0.0, 0.5, core.radius * 2.6, kCyan});
                 emit(Event::WarpIn, core.pos, core.vel);
             }
-            trait_t_ = kJumpEvery;
+            trait_t = kJumpEvery;
         }
         return;
     }
-    trait_t_ -= dt_;
-    if (trait_t_ > 0.0) return;
+    trait_t -= dt_;
+    if (trait_t > 0.0) return;
     // Start the warning.
     if (tr == BossTrait::Seekers) {
         int out = 0;
         double best = 1e18;
-        trait_slot_ = -1;
+        trait_slot = -1;
+        const int cap = apex_boss(sector()) ? kApexMaxSeekers : kMaxSeekers;
         for (const auto &p : enemies_) {
             if (!p.alive || p.kind != Kind::Pod) continue;
             if (p.detached) {
@@ -839,12 +977,12 @@ void Game::update_trait(size_t core_index)
             const double d = torus_distance(p.pos, ship_.pos, w_, h_);
             if (d < best) {
                 best = d;
-                trait_slot_ = p.slot;
+                trait_slot = p.slot;
             }
         }
-        if (trait_slot_ < 0 || out >= kMaxSeekers) {
-            trait_slot_ = -1;
-            trait_t_ = 2.0;  // try again shortly
+        if (trait_slot < 0 || out >= cap) {
+            trait_slot = -1;
+            trait_t = 2.0;  // try again shortly
             return;
         }
     } else if (tr == BossTrait::Jump) {
@@ -861,12 +999,12 @@ void Game::update_trait(size_t core_index)
             if (ds > kJumpClear + 140) break;
         }
         if (best_d < kJumpClear + 60) {
-            trait_t_ = 2.0;
+            trait_t = 2.0;
             return;
         }
-        trait_to_ = best;
+        trait_to = best;
     }
-    trait_tele_ = kTraitTelegraph;
+    trait_tele = kTraitTelegraph;
     emit(Event::Charge, core.pos, core.vel);
 }
 
@@ -932,18 +1070,41 @@ void Game::hit_part(size_t index, Vec2 at)
     Enemy &e = enemies_[index];
     --e.hp;
     e.flash = 0.1;
-    if (e.kind == Kind::Core && trait() == BossTrait::Split && e.half == 0 && pods_left() == 0) {
+    if (e.kind == Kind::Core && has_trait(BossTrait::Split) && e.half == 0 && pods_left() == 0) {
         // HIVE OF KORR: at half strength the core cracks (signalled), then splits.
         if (!split_pending_ && e.hp <= core_hp(sector()) / 2) {
             split_pending_ = true;
-            trait_tele_ = kTraitTelegraph;
+            if (trait() == BossTrait::Split) trait_tele_ = kTraitTelegraph;
+            else trait2_tele_ = kTraitTelegraph;
             emit(Event::Charge, e.pos, e.vel);
         }
         if (split_pending_ && e.hp < 2) e.hp = 2;  // it cannot die while it is cracking
     }
+    if (e.kind == Kind::Tether && e.pair != 0) spin_tether_partner(e.pair, index);
     spark(at, kYellow, 8, 20);
     add_shake(0.06);
     emit(Event::HitSmall, at, e.vel);
+}
+
+void Game::spin_tether_partner(int pair, size_t hit_index)
+{
+    for (size_t i = 0; i < enemies_.size(); ++i) {
+        Enemy &p = enemies_[i];
+        if (!p.alive || p.kind != Kind::Tether || p.pair != pair) continue;
+        p.orbit_w = std::min(kTetherSpinMax, p.orbit_w * 1.35 + 0.25);
+        if (i != hit_index) p.flash = 0.08;
+    }
+}
+
+void Game::free_tether_partner(int pair)
+{
+    for (auto &p : enemies_) {
+        if (!p.alive || p.kind != Kind::Tether || p.pair != pair) continue;
+        const Vec2 tang = from_angle(p.orbit + kPi * 0.5) * (p.orbit_w * kTetherSpan);
+        p.vel = p.vel + tang;
+        p.pair = 0;
+        p.orbit_w = std::min(kTetherSpinMax, p.orbit_w * 1.2);
+    }
 }
 
 int Game::enemies_left() const
@@ -1015,6 +1176,11 @@ void Game::destroy_enemy(size_t index)
     add_score(dead.kind == Kind::Crate ? kind_points(dead.kind, dead.size) : kill_points(dead));
     const bool large = dead.radius >= 30;
     emit(large ? Event::HitLarge : Event::HitSmall, dead.pos, dead.vel);
+    if (dead.kind == Kind::Pod || ((dead.kind == Kind::Cube || dead.kind == Kind::Frame) && dead.size >= 3)) {
+        hit_hold_ = kHitHoldSteps;  // draw-only; simulation keeps its own clock
+        hit_hold_fresh_ = true;
+    }
+    if (dead.kind == Kind::Tether && dead.pair != 0) free_tether_partner(dead.pair);
     if (dead.kind == Kind::Crate) {
         shield_ = std::min(1.0, shield_ + kCrateShield);
         emit(Event::CrateCaught, dead.pos, dead.vel);
@@ -1153,6 +1319,7 @@ void Game::family_kill(const Enemy &dead)
         if (++f.kills >= f.size) {
             f.done = true;
             chain_ = (play_time_ - chain_t_ <= kChainWindow) ? std::min(chain_ + 1, kMaxChain) : 1;
+            best_chain_ = std::max(best_chain_, chain_);
             chain_t_ = play_time_;
             long bonus = kComboBase * chain_;
             if (mode_ == GameMode::ScoreAttack) bonus *= kAttackComboMult;  // combos weigh more in score attack (B2)
@@ -1331,6 +1498,7 @@ void Game::update_ships(const Input &in)
 
     ship_.angle += turn * kTurnRate * dt_;
     if (in.thrust) ship_.vel = ship_.vel + from_angle(ship_.angle) * (kThrust * dt_);
+    if (well_on_ && phase_ == Phase::Playing) ship_.vel = ship_.vel + well_accel(ship_.pos) * dt_;
     ship_.vel = ship_.vel * drag;
     const double sp = length(ship_.vel);
     if (sp > kMaxSpeed) ship_.vel = ship_.vel * (kMaxSpeed / sp);
@@ -1443,9 +1611,14 @@ void Game::update_enemies()
         default:
             break;
         }
+        if (well_on_ && e.kind != Kind::Crate && e.kind != Kind::Tether && (e.kind != Kind::Pod || e.detached || !core())) {
+            e.vel = e.vel + well_accel(e.pos) * dt_;
+        }
         if (e.kind == Kind::Crate) {
             e.pos = e.pos + e.vel * dt_;  // crosses once, no wrap
             if (e.pos.x < -60 || e.pos.x > w_ + 60 || e.timer > 20) e.alive = false;
+        } else if (e.kind == Kind::Tether && e.pair != 0) {
+            // Placed by update_tethers() so the pair stays joined.
         } else if (e.kind != Kind::Pod || !core() || e.detached) {
             e.pos = wrap_point(e.pos + e.vel * dt_, w_, h_);
         }
@@ -1468,6 +1641,44 @@ void Game::update_enemies()
             p.vel = c->vel;
         }
     }
+    update_tethers();
+}
+
+void Game::update_tethers()
+{
+    std::vector<int> done;
+    for (size_t i = 0; i < enemies_.size(); ++i) {
+        Enemy &a = enemies_[i];
+        if (!a.alive || a.kind != Kind::Tether || a.pair == 0) continue;
+        if (std::find(done.begin(), done.end(), a.pair) != done.end()) continue;
+        size_t j = enemies_.size();
+        for (size_t k = i + 1; k < enemies_.size(); ++k) {
+            if (enemies_[k].alive && enemies_[k].kind == Kind::Tether && enemies_[k].pair == a.pair) {
+                j = k;
+                break;
+            }
+        }
+        if (j >= enemies_.size()) {
+            a.pair = 0;
+            continue;
+        }
+        done.push_back(a.pair);
+        Enemy &b = enemies_[j];
+        Vec2 mid = a.pos + torus_delta(a.pos, b.pos, w_, h_) * 0.5;
+        mid = wrap_point(mid, w_, h_);
+        Vec2 vel = (a.vel + b.vel) * 0.5;
+        if (well_on_) vel = vel + well_accel(mid) * dt_;
+        mid = wrap_point(mid + vel * dt_, w_, h_);
+        const double spin = 0.5 * (a.orbit_w + b.orbit_w);
+        a.orbit += spin * dt_;
+        b.orbit = a.orbit + kPi;
+        a.orbit_w = b.orbit_w = spin;
+        a.vel = b.vel = vel;
+        a.pos = wrap_point(mid + from_angle(a.orbit) * kTetherSpan, w_, h_);
+        b.pos = wrap_point(mid + from_angle(b.orbit) * kTetherSpan, w_, h_);
+        a.rz = a.orbit;
+        b.rz = b.orbit;
+    }
 }
 
 void Game::update_bullets()
@@ -1478,6 +1689,7 @@ void Game::update_bullets()
             pace = kLaunchSpeed + (1.0 - kLaunchSpeed) * (1.0 - b.launch / kLaunchTime);
             b.launch = std::max(0.0, b.launch - dt_);
         }
+        if (well_on_) b.vel = b.vel + well_accel(b.pos) * dt_;
         const Vec2 step = b.vel * (dt_ * pace);
         const Vec2 from = b.pos;
         b.life -= dt_;
@@ -1900,6 +2112,10 @@ void Game::step(const Input &in)
         wave_start_pending_ = false;
         events_.push_back(Event::WaveStart);
     }
+    // Draw-only hold: count down after the hit frame so the renderer can freeze
+    // for kHitHoldSteps paints without touching dt_, input or the simulation.
+    if (hit_hold_fresh_) hit_hold_fresh_ = false;
+    else if (hit_hold_ > 0) --hit_hold_;
 }
 
 void Game::switch_phase()

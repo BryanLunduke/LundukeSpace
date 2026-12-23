@@ -214,6 +214,23 @@ Model make_core()
     return m;
 }
 
+// Tethered twin: a compact cyan diamond with a white hub, readable at a glance
+// while the pair orbits its glowing line.
+Model make_tether()
+{
+    Model m;
+    const int n = vert(m, 0.95, 0, 0), e = vert(m, 0, 0.72, 0.18), s = vert(m, -0.95, 0, 0), w = vert(m, 0, -0.72, -0.18);
+    const int hub = vert(m, 0, 0, 0);
+    m.edges.push_back({n, e, kCyan});
+    m.edges.push_back({e, s, kCyan});
+    m.edges.push_back({s, w, kCyan});
+    m.edges.push_back({w, n, kCyan});
+    m.edges.push_back({n, hub, kWhite});
+    m.edges.push_back({s, hub, kWhite});
+    m.edges.push_back({e, w, kCyan});
+    return m;
+}
+
 // Mothership pod: an armoured clamp (an octagonal collar with four lugs)
 // that a smaller enemy shape sits inside (drawn separately).
 Model make_pod()
@@ -255,7 +272,8 @@ const Model &enemy_model(Kind k)
 {
     static const Model cube = make_cube(), frame = make_frame(), spiker = make_spiker(9, 0.42, 1.0),
                        shard = make_spiker(5, 0.4, 1.0), hex = make_hex(), dart = make_dart(), gyro = make_gyro(),
-                       prism = make_prism(), crate = make_crate(), core = make_core(), pod = make_pod();
+                       prism = make_prism(), crate = make_crate(), core = make_core(), pod = make_pod(),
+                       tether = make_tether();
     switch (k) {
     case Kind::Cube: return cube;
     case Kind::Frame: return frame;
@@ -268,6 +286,7 @@ const Model &enemy_model(Kind k)
     case Kind::Crate: return crate;
     case Kind::Core: return core;
     case Kind::Pod: return pod;
+    case Kind::Tether: return tether;
     }
     return cube;
 }
@@ -334,6 +353,7 @@ void enemy_pose(const Enemy &e, double *rx, double *ry)
     case Kind::Shard:
     case Kind::Gyro:
     case Kind::Dart:
+    case Kind::Tether:
         x = std::sin(e.rx) * 0.5;
         y = std::sin(e.ry) * 0.5;
         break;

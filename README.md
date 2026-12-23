@@ -71,6 +71,22 @@ Scoring extras, all built on the same verbs (turn, thrust, fire, shield):
   pips, hostiles left and the mode's readout (hit rate, time left, course or
   mothership count). The shield gauge is a lattice bar. A new high score is
   signed on a console in front of the parked Kestrel.
+- **Run debrief**: Game Over draws a vector card with accuracy, grazes, best
+  chain, sector, time, waves cleared, motherships down and the hit-rate medal
+  the wave tally already uses (MARKSMAN 45%, SHARPSHOOTER 60%, ACE 75%). Fire
+  still continues to the ending or the high-score initials.
+- **Gravity well**: wave 3 of sector 3 and later non-boss sectors can hold a
+  faint wireframe singularity. It bends shots, enemies and the ship, capped
+  well below thrust so a wave stays flyable.
+- **Hit-stop**: a large Cube or Frame split, or a pod dying, holds the picture
+  for two frames and brightens the beam. Simulation, timing and input keep
+  running.
+- **Tethered twins**: from wave 2 of sector 3, a pair of cyan wireframe bodies
+  joined by a glowing line. Each takes two hits; shooting one spins the other
+  faster around the line.
+- **Apex mothership**: from sector 7 the boss is THE APEX and combines two
+  earlier signature moves, both telegraphed. Apex hunting pods come one at a
+  time.
 - **Gold crate**: from wave 3, 4% of crates (rising to 8%) are gold and give an extra
   ship (or 5,000 points at the ship cap). A fuse ring around a fresh ship
   shows how long the respawn protection lasts.

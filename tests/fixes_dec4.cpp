@@ -118,7 +118,7 @@ TEST(hit_shape_uses_the_drawn_pose)
     // The convex outline used for hits contains every drawn vertex and no
     // drawn vertex is farther than shape_bound().
     Game g = playing(3);
-    const Kind kinds[] = {Kind::Cube, Kind::Frame, Kind::Spiker, Kind::Shard, Kind::Hex, Kind::Dart, Kind::Gyro, Kind::Prism};
+    const Kind kinds[] = {Kind::Cube, Kind::Frame, Kind::Spiker, Kind::Shard, Kind::Hex, Kind::Dart, Kind::Gyro, Kind::Prism, Kind::Tether};
     for (Kind k : kinds) {
         for (int t = 0; t < 40; ++t) {
             Enemy e = still(g, k, 3, {0, 0}, t * 0.37);
