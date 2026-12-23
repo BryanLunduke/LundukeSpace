@@ -2583,7 +2583,11 @@ void options_screen(cairo_t *cr, int wpx, int hpx, const App &app, const DrawOpt
     case TitleItem::Effects: hint = "SCREEN SHAKE, FLICKER, JITTER AND CAMERA PUNCH"; break;
     case TitleItem::Beam: hint = "XY: HOT CORNERS AND DIMMER LONG SPANS   FLAT: EVEN LINES"; break;
     case TitleItem::Sound: hint = "ALL SOUND ON OR OFF"; break;
-    case TitleItem::Music: hint = app.sound_on() ? "CHIP MUSIC THAT FOLLOWS THE FIGHT" : "CHIP MUSIC THAT FOLLOWS THE FIGHT (TURN SOUND ON FIRST)"; break;
+    case TitleItem::Music:
+        hint = !app.sound_on() ? "CHIP MUSIC THAT FOLLOWS THE FIGHT (TURN SOUND ON FIRST)"
+             : app.music_volume() == 0 ? "CHIP MUSIC THAT FOLLOWS THE FIGHT (OFF; LEFT / RIGHT TURNS IT ON)"
+                                       : "CHIP MUSIC THAT FOLLOWS THE FIGHT";
+        break;
     case TitleItem::Sfx: hint = app.sound_on() ? "EFFECTS, ENGINE AND SHIELD" : "EFFECTS, ENGINE AND SHIELD (TURN SOUND ON FIRST)"; break;
     case TitleItem::Threat: hint = "CHEVRONS FOR SHOTS ABOUT TO HIT, BRACKETS ON WHAT YOU AIM AT"; break;
     case TitleItem::Steering: hint = "ROTATE: TURN LEFT / RIGHT    POINT: THE SHIP FACES THE STICK"; break;

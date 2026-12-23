@@ -8,6 +8,8 @@
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
+#include <string>
 #include <vector>
 
 using namespace space;
@@ -290,9 +292,10 @@ TEST(app_volumes_default_persist_and_adjust)
     fs::create_directories(dir);
     {
         App app(dir.string(), 1.6);
-        CHECK(app.sound_on());  // sound (and so the music) starts on for new prefs files
-        CHECK(app.music_volume() == 6 && app.sfx_volume() == 8);
-        CHECK(app.label(TitleItem::Music) == "MUSIC: 6");
+        CHECK(app.sound_on());  // sound starts on for new prefs files
+        CHECK(app.music_volume() == 0 && app.sfx_volume() == 8);  // music off; effects unchanged
+        CHECK(app.label(TitleItem::Music) == "MUSIC: OFF");
+        CHECK(app.label(TitleItem::Sfx) == "EFFECTS: 8");
         Pad down;
         down.down = true;
         Pad ok;
@@ -301,14 +304,12 @@ TEST(app_volumes_default_persist_and_adjust)
         app.tick(ok);
         CHECK(app.screen() == Screen::Options);
         while (app.option_items()[size_t(app.option_index())] != TitleItem::Music) app.tick(down);
-        Pad left;
-        left.left = true;
-        for (int i = 0; i < 20; ++i) app.tick(left);
-        CHECK(app.music_volume() == 0);
-        CHECK(app.label(TitleItem::Music) == "MUSIC: OFF");
-        app.tick(down);
         Pad right;
         right.right = true;
+        for (int i = 0; i < 6; ++i) app.tick(right);  // player turns music back on
+        CHECK(app.music_volume() == 6);
+        CHECK(app.label(TitleItem::Music) == "MUSIC: 6");
+        app.tick(down);
         for (int i = 0; i < 20; ++i) app.tick(right);
         CHECK(app.sfx_volume() == 10);
         app.tick(ok);  // confirm wraps 10 -> 0
@@ -323,7 +324,42 @@ TEST(app_volumes_default_persist_and_adjust)
     }
     {
         App app(dir.string(), 1.6);
-        CHECK(app.music_volume() == 0 && app.sfx_volume() == 3);
+        CHECK(app.music_volume() == 6 && app.sfx_volume() == 3);  // saved volumes kept
+    }
+    fs::remove_all(dir);
+}
+
+TEST(saved_music_volume_is_kept_missing_key_uses_new_default)
+{
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "lunduke-space-test-audio-prefs";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    auto write_settings = [&](const std::string &text) {
+        std::ofstream f(dir / "settings.txt");
+        f << text;
+    };
+    // An earlier version saved music 6 whenever any setting was written.
+    write_settings("sound 1\nmusic 6\nsfx 8\n");
+    {
+        App app(dir.string(), 1.6);
+        CHECK(app.sound_on());
+        CHECK(app.music_volume() == 6 && app.sfx_volume() == 8);
+        CHECK(app.label(TitleItem::Music) == "MUSIC: 6");
+    }
+    // A player who already muted music stays muted.
+    write_settings("sound 1\nmusic 0\nsfx 8\n");
+    {
+        App app(dir.string(), 1.6);
+        CHECK(app.music_volume() == 0 && app.sfx_volume() == 8);
+    }
+    // No music key: the new default (off). Effects keep their own default.
+    write_settings("sound 1\ndisplay vector\n");
+    {
+        App app(dir.string(), 1.6);
+        CHECK(app.sound_on());
+        CHECK(app.music_volume() == 0 && app.sfx_volume() == 8);
+        CHECK(app.label(TitleItem::Music) == "MUSIC: OFF");
     }
     fs::remove_all(dir);
 }
