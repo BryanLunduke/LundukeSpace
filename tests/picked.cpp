@@ -333,7 +333,14 @@ TEST(surviving_tether_twin_feels_the_gravity_well)
     const Vec2 acc = g.well_accel(pos);
     CHECK(length(acc) > 1.0);
     g.step(Input{});
+    // step() drops the dead twin, so look the survivor up again.
+    live = g.enemies().size();
+    for (size_t i = 0; i < g.enemies().size(); ++i) {
+        if (g.enemies()[i].alive && g.enemies()[i].kind == Kind::Tether) live = i;
+    }
+    CHECK(live < g.enemies().size());
     CHECK(g.enemies()[live].alive);
+    CHECK(g.enemies()[live].pair == 0);
     const Vec2 dv = g.enemies()[live].vel - vel0;
     CHECK(dot(dv, acc) > 0.0);  // the free twin picked up pull toward the well
 }
