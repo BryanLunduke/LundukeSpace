@@ -76,6 +76,9 @@ public:
     const Game *game() const { return game_.get(); }
     Game *game_mut() { return game_.get(); }
     const Game *demo() const { return demo_.get(); }
+    // Draw-only hit-stop: the frozen pose from the hit, while the live game keeps stepping.
+    bool hit_stop() const { return hit_freeze_ != nullptr; }
+    const Game *view_game() const { return hit_freeze_ ? hit_freeze_.get() : game_.get(); }
     // High scores of the selected mode (each mode keeps its own table).
     const HighScores &scores() const { return scores_[size_t(mode_)]; }
     HighScores &scores_mut() { return scores_[size_t(mode_)]; }
@@ -169,6 +172,7 @@ private:
     double idle_ = 0.0;
     std::unique_ptr<Game> game_;
     std::unique_ptr<Game> demo_;
+    std::unique_ptr<Game> hit_freeze_;
     double demo_t_ = 0.0;
     std::array<HighScores, kModeCount> scores_;
     GameMode mode_ = GameMode::Endless;

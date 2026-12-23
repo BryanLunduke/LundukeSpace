@@ -155,7 +155,11 @@ TEST(a2_each_boss_has_its_own_trait)
     CHECK(boss_trait(4) == BossTrait::Twin);
     CHECK(boss_trait(5) == BossTrait::Seekers);
     CHECK(boss_trait(6) == BossTrait::Jump);
-    CHECK(boss_trait(8) == BossTrait::Reverse);  // repeats each lap
+    CHECK(boss_trait(8) == BossTrait::Split);     // sector 8 is an apex: Split + Jump
+    CHECK(boss_trait_b(8) == BossTrait::Jump);
+    CHECK(!apex_boss(6) && apex_boss(7));
+    CHECK(boss_trait(7) == BossTrait::Reverse && boss_trait_b(7) == BossTrait::Seekers);
+    CHECK(boss_name(7) == "THE APEX");
 }
 
 // Steps until pred() holds; returns the seconds the telegraph showed before it.

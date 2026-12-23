@@ -21,8 +21,8 @@ inline constexpr double kWorldH = 900.0;      // world height; width follows the
 
 // Enemy names are Lunduke Space's own.
 // Core and Pod are the mothership's parts (the boss at the end of each sector).
-enum class Kind { Cube, Frame, Spiker, Shard, Hex, Dart, Gyro, Prism, Crate, Core, Pod };
-inline constexpr int kKindCount = 11;
+enum class Kind { Cube, Frame, Spiker, Shard, Hex, Dart, Gyro, Prism, Crate, Core, Pod, Tether };
+inline constexpr int kKindCount = 12;
 
 // Rest is the short beat after the last enemy of a wave is cleared (tally, then warp).
 // Tunnel is the hyperspace jump between sectors (after the Rest of a sector's last wave).
@@ -122,6 +122,9 @@ struct Enemy {
     bool has_prev = false;
     bool detached = false;             // Pod: left the rim to hunt the ship (THE OBSERVER)
     int half = 0;                      // Core: 0 whole, 1 or 2 after it splits (HIVE OF KORR)
+    int pair = 0;                      // Tether: shared pair id (0 = free / not a twin)
+    double orbit = 0.0;                // Tether: angle around the pair centre
+    double orbit_w = 1.15;             // Tether: radians per second around the pair centre
 };
 
 // A reinforcement gate: opens for kGateTime, then the enemy warps in.
@@ -237,10 +240,12 @@ struct Ring {
 
 struct WavePlan {
     int cubes = 0, frames = 0, spikers = 0, hexes = 0, gyros = 0, prisms = 0;
+    int twins = 0;               // tethered pairs (each pair is two Kind::Tether)
+    bool well = false;           // a gravity well bends shots, enemies and the ship
     double speed = 1.0;          // enemy speed multiplier
     double prism_fire = 4.0;     // seconds between Prism shots
     double crate_chance = 0.0;   // chance per second a bonus Crate drifts across
-    int total() const { return cubes + frames + spikers + hexes + gyros + prisms; }
+    int total() const { return cubes + frames + spikers + hexes + gyros + prisms + twins * 2; }
 };
 
 WavePlan wave_plan(int wave);
@@ -347,6 +352,8 @@ enum class BossTrait {
     Jump,     // SOLAR TYRANT: the whole mothership jumps across the field
 };
 BossTrait boss_trait(int sector);
+BossTrait boss_trait_b(int sector);        // second signature on an apex mothership, else Plain
+bool apex_boss(int sector);                // sector 7 on: two earlier signature moves
 const char *boss_trait_name(BossTrait t);   // "REVERSING RING", ...
 inline constexpr double kTraitTelegraph = 1.2;  // seconds of warning before every trait move
 inline constexpr double kTraitFirst = 5.0;      // first move after the mothership arrives
@@ -358,6 +365,16 @@ inline constexpr double kSeekerTop = 85.0;      // a hunting pod's top speed (th
 inline constexpr double kJumpEvery = 7.5;
 inline constexpr double kJumpClear = 300.0;     // a jump never lands closer than this to the ship
 inline constexpr int kTwinEvery = 2;            // the twin fires on every second shielded volley
+inline constexpr int kApexMaxSeekers = 1;       // apex hunting pods: one at a time, not two
+inline constexpr int kHitHoldSteps = 2;         // draw-only hold after a large split or a pod dies
+inline constexpr double kWellMass = 1.53e6;     // gravity-well GM, world units
+inline constexpr double kWellSoft = 90.0;       // softening so the centre never spikes
+inline constexpr double kWellMaxAccel = 90.0;   // well below ship thrust (430), so a well is escapable
+inline constexpr double kWellDraw = 118.0;      // drawn radius of the wireframe well
+inline constexpr double kTetherSpan = 52.0;     // half-length of the glowing tether
+inline constexpr double kTetherSpin0 = 1.15;    // starting orbit rate, rad/s
+inline constexpr double kTetherSpinMax = 3.4;   // cap after the partner is shot
+inline constexpr int kTetherHp = 2;             // first shot spins the partner; second kills
 class Game;
 // Shots and spread of the core's fan right now (the telegraph draws the same).
 int core_fan_shots(const Game &g, const Enemy &core);
@@ -444,9 +461,14 @@ public:
 
     // Round 3: mothership traits, unzip and scorch, shield ripple, boss arrival.
     BossTrait trait() const { return boss_trait(sector()); }
+    BossTrait trait_b() const { return boss_trait_b(sector()); }
+    bool has_trait(BossTrait t) const { return trait() == t || trait_b() == t; }
     double trait_charge() const;              // 0..1 while a trait move is signalled, else 0
-    Vec2 trait_target() const { return trait_to_; }  // Jump: where it lands
-    int trait_slot() const { return trait_slot_; }    // Seekers: the pod about to let go (-1 none)
+    double trait_charge_b() const;            // second apex telegraph, else 0
+    Vec2 trait_target() const;                // Jump: where it lands
+    int trait_slot() const;                   // Seekers: the pod about to let go (-1 none)
+    Vec2 trait_target_b() const { return trait2_to_; }
+    int trait_slot_b() const { return trait2_slot_; }
     double ring_spin() const { return ring_spin_; }   // Reverse: current ring direction and speed (1 = normal)
     bool twin_active() const;                 // Twin: the mirror image is up
     Vec2 twin_pos() const;
@@ -532,6 +554,7 @@ public:
     double tunnel_lean() const { return lean_; }  // -1..1, the stick bends the tunnel
     bool tunnel_skipped() const { return tunnel_skipped_; }
     int chain() const { return chain_; }
+    int best_chain() const { return best_chain_; }
     int tip() const { return tip_; }         // 0 none, 1 crate, 2 gold crate
     double tip_time() const { return tip_t_; }
     long graze_total() const { return graze_total_; }
@@ -546,6 +569,10 @@ public:
     double mode_fire_scale() const;
     double mode_shot_scale() const;
     bool lurking() const { return lurk_t_ >= kLurkTime; }
+    bool well_active() const { return well_on_; }
+    Vec2 well_pos() const { return well_pos_; }
+    Vec2 well_accel(Vec2 p) const;            // pull toward the well, capped
+    int hit_hold() const { return hit_hold_; }  // draw-only frames of hit-stop left
     void resize(double w, double h);
 
 private:
@@ -611,6 +638,7 @@ private:
     std::vector<Family> families_;
     int next_family_ = 1;
     int chain_ = 0;
+    int best_chain_ = 0;
     double chain_t_ = -1000.0;
     double shake_ = 0.0;
     long wave_shots_ = 0, wave_hits_ = 0;
@@ -650,14 +678,29 @@ private:
     void bank_life(Vec2 at, long points);
     void spawn_hunter();
     void spawn_boss();
+    void spawn_tether_pair();
+    void place_well();
+    void update_tethers();
+    void apply_well_to_field();
+    void spin_tether_partner(int pair, size_t hit_index);
+    void free_tether_partner(int pair);
     Vec2 pick_boss_spot_rng();
     void update_trait(size_t core_index);
+    void update_one_trait(size_t core_index, BossTrait tr, double &trait_t, double &trait_tele, int &trait_slot, Vec2 &trait_to);
     void split_core(size_t index);
     void add_scorch(Vec2 at, double radius, int color);
     void core_volley(Enemy &core, Vec2 from, double aim, int shots, double spread, double speed);
     double trait_t_ = 0.0, trait_tele_ = 0.0;
     Vec2 trait_to_{};
     int trait_slot_ = -1;
+    double trait2_t_ = 0.0, trait2_tele_ = 0.0;
+    Vec2 trait2_to_{};
+    int trait2_slot_ = -1;
+    bool well_on_ = false;
+    Vec2 well_pos_{};
+    int hit_hold_ = 0;
+    bool hit_hold_fresh_ = false;
+    int next_pair_ = 1;
     double ring_spin_ = 1.0, ring_dir_ = 1.0;
     bool split_pending_ = false;
     double twin_aim_ = 0.0;

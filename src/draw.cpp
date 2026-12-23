@@ -101,6 +101,7 @@ void use_theme(int theme)
 // Lines grouped by colour and brightness, stroked together with glow.
 bool g_beam = true;  // XY beam modulation (DrawOptions::beam)
 bool g_motion = true;  // shake / flicker on (DrawOptions::motion); off, nothing blinks
+bool g_hit_stop = false;  // brighter beam during the draw-only hit-stop
 // The widest, faintest halo stroke. The CRT modes' own bloom already spreads
 // every line that far, so they skip it (about a third of a busy frame's paint
 // on four cores) and the picture after the CRT pass stays the same to the eye.
@@ -227,7 +228,8 @@ public:
     }
     void add(double x0, double y0, double x1, double y1, int color, double alpha = 1.0)
     {
-        const int a = std::clamp(int(alpha * gain_ * 12.0 + 0.5), 0, 12);
+        const double boost = g_hit_stop ? 1.55 : 1.0;
+        const int a = std::clamp(int(alpha * gain_ * boost * 12.0 + 0.5), 0, 12);
         if (a == 0) return;
         if (tilt_) {
             tilt_point(x0, y0);
@@ -420,7 +422,9 @@ private:
         }
         // Beam: a bright line whose colour is pushed toward white, which
         // reads as the hot centre of a vector beam.
-        const double hr = std::min(1.0, c.r * 0.8 + 0.2), hg = std::min(1.0, c.g * 0.8 + 0.2), hb = std::min(1.0, c.b * 0.8 + 0.2);
+        const double hot = g_hit_stop ? 0.48 : 0.2;
+        const double hr = std::min(1.0, c.r * (1.0 - hot) + hot), hg = std::min(1.0, c.g * (1.0 - hot) + hot),
+                     hb = std::min(1.0, c.b * (1.0 - hot) + hot);
         if (!g_beam || light) {
             cairo_set_source_rgba(cr, hr, hg, hb, 0.95 * alpha);
             cairo_set_line_width(cr, unit * 1.35);
@@ -964,6 +968,7 @@ const char *kind_name(Kind k)
     case Kind::Crate: return "CRATE";
     case Kind::Core: return "MOTHERSHIP";
     case Kind::Pod: return "POD";
+    case Kind::Tether: return "TETHERED TWINS";
     }
     return "";
 }
@@ -976,6 +981,7 @@ const char *kind_hint(Kind k)
     case Kind::Hex: return "RELEASES TWO DARTS";
     case Kind::Gyro: return "CURVES AS IT FLIES";
     case Kind::Prism: return "SHOOTS BACK";
+    case Kind::Tether: return "SHOOT ONE, THE OTHER SPINS FASTER";
     default: return "";
     }
 }
@@ -1008,7 +1014,8 @@ void preview_row(Lines &L, const View &v, int wave, double cx, double y, double 
 {
     const WavePlan p = wave_plan(wave);
     const struct { Kind k; int n; } row[] = {{Kind::Cube, p.cubes},   {Kind::Frame, p.frames}, {Kind::Spiker, p.spikers},
-                                             {Kind::Hex, p.hexes},    {Kind::Gyro, p.gyros},   {Kind::Prism, p.prisms}};
+                                             {Kind::Hex, p.hexes},    {Kind::Gyro, p.gyros},   {Kind::Prism, p.prisms},
+                                             {Kind::Tether, p.twins * 2}};
     int n = 0;
     for (const auto &r : row) n += r.n > 0;
     if (n == 0) return;
@@ -1231,15 +1238,21 @@ void banner(Lines &L, const View &v, const Game &g, double t, bool tips)
             text_center(L, v, "MOTHERSHIP APPROACHING:  " + boss_name(g.sector()), cx, 424, 16, kOrange, a);
             text_center(L, v, "SHOOT THE PODS TO DROP ITS SHIELD", cx, 456, 12, kCyan, 0.85 * a);
             const BossTrait tr = boss_trait(g.sector());
+            const BossTrait trb = boss_trait_b(g.sector());
+            static const char *kHint[] = {"", "WATCH THE ARROWS: THE RING TURNS BACK", "HURT IT HALFWAY AND IT SPLITS IN TWO",
+                                          "ITS MIRROR ACROSS THE EDGE FIRES TOO", "A MARKED POD WILL HUNT YOU",
+                                          "IT WARPS TO THE MARKED RING"};
             if (tr != BossTrait::Plain) {
-                static const char *kHint[] = {"", "WATCH THE ARROWS: THE RING TURNS BACK", "HURT IT HALFWAY AND IT SPLITS IN TWO",
-                                              "ITS MIRROR ACROSS THE EDGE FIRES TOO", "A MARKED POD WILL HUNT YOU",
-                                              "IT WARPS TO THE MARKED RING"};
                 text_center(L, v, std::string("SIGNATURE: ") + boss_trait_name(tr) + "  -  " + kHint[int(tr)], cx, 486, 11, kYellow,
+                            0.8 * a);
+            }
+            if (trb != BossTrait::Plain) {
+                text_center(L, v, std::string("AND: ") + boss_trait_name(trb) + "  -  " + kHint[int(trb)], cx, 508, 11, kOrange,
                             0.8 * a);
             }
         } else {
             preview_row(L, v, g.wave(), cx, 392, t, a);
+            if (wave_plan(g.wave()).well) text_center(L, v, "GRAVITY WELL  -  SHOTS AND SHIPS CURVE", cx, 456, 12, kCyan, 0.85 * a);
         }
         new_enemy_callouts(L, v, g, t, a);
         if (sector_start(g.wave())) sector_card(L, v, g.sector(), pt, a);
@@ -1701,12 +1714,10 @@ void threat_hud(Lines &L, const View &v, const Game &g)
 }
 
 // A2: the mothership's signature moves, always shown before they happen.
-void trait_telegraphs(Lines &L, const View &v, const Game &g, double t)
+void trait_telegraph_one(Lines &L, const View &v, const Game &g, double t, BossTrait tr, double k, int slot, Vec2 jump_to)
 {
     const Enemy *c = g.core();
-    if (!c || g.phase() == Phase::WaveIntro) return;
-    const double k = g.trait_charge();
-    const BossTrait tr = g.trait();
+    if (!c) return;
     if (tr == BossTrait::Reverse && k > 0.0) {
         // Arrows round the ring point the way it is about to turn.
         const double dir = -(g.ring_spin() >= 0 ? 1.0 : -1.0);
@@ -1745,9 +1756,9 @@ void trait_telegraphs(Lines &L, const View &v, const Game &g, double t)
                 dashed_ring(L, v, hc.x, hc.y, kCoreRadius * 0.72, 12, t * 2.0 * s, 0.5, kYellow, 0.3 + 0.6 * k);
             }
         });
-    } else if (tr == BossTrait::Seekers && k > 0.0 && g.trait_slot() >= 0) {
+    } else if (tr == BossTrait::Seekers && k > 0.0 && slot >= 0) {
         for (const auto &p : g.enemies()) {
-            if (!p.alive || p.kind != Kind::Pod || p.slot != g.trait_slot()) continue;
+            if (!p.alive || p.kind != Kind::Pod || p.slot != slot) continue;
             wrapped(v, p.pos.x, p.pos.y, p.radius * 3, [&](double x, double y) {
                 dashed_ring(L, v, x, y, p.radius * (2.6 - 1.4 * k), 8, t * 5.0, 0.5, kRed, 0.4 + 0.6 * k);
             });
@@ -1764,7 +1775,7 @@ void trait_telegraphs(Lines &L, const View &v, const Game &g, double t)
             }
         }
     } else if (tr == BossTrait::Jump && k > 0.0) {
-        const Vec2 to = g.trait_target();
+        const Vec2 to = jump_to;
         wrapped(v, to.x, to.y, kPodOrbit + 60, [&](double x, double y) {
             dashed_ring(L, v, x, y, kCoreRadius + (kPodOrbit + 40 - kCoreRadius) * (1.0 - k), 16, -t * 3.0, 0.5, kCyan, 0.4 + 0.6 * k);
             dashed_ring(L, v, x, y, kPodOrbit + kPodRadius, 24, t * 1.5, 0.35, kCyan, 0.25 + 0.35 * k);
@@ -1773,6 +1784,18 @@ void trait_telegraphs(Lines &L, const View &v, const Game &g, double t)
         wrapped(v, c->pos.x, c->pos.y, kPodOrbit + 60, [&](double x, double y) {
             dashed_ring(L, v, x, y, kPodOrbit + kPodRadius + 20 * k, 24, -t * 1.5, 0.35, kCyan, 0.2 + 0.4 * k);
         });
+    }
+}
+
+void trait_telegraphs(Lines &L, const View &v, const Game &g, double t)
+{
+    const Enemy *c = g.core();
+    if (!c || g.phase() == Phase::WaveIntro) return;
+    trait_telegraph_one(L, v, g, t, g.trait(), g.trait_charge(), g.trait() == BossTrait::Seekers ? g.trait_slot() : -1,
+                        g.trait() == BossTrait::Jump ? g.trait_target() : Vec2{});
+    if (g.trait_b() != BossTrait::Plain) {
+        trait_telegraph_one(L, v, g, t, g.trait_b(), g.trait_charge_b(), g.trait_b() == BossTrait::Seekers ? g.trait_slot() : -1,
+                            g.trait_b() == BossTrait::Jump ? g.trait_target() : Vec2{});
     }
     // Hunting pods carry a turning red ring the whole time they are off the rim.
     for (const auto &p : g.enemies()) {
@@ -1862,6 +1885,7 @@ void draw_game(cairo_t *cr, int wpx, int hpx, const Game &g, const DrawOptions &
     g_alert = {0, 0, 0};
     g_beam = opt.beam;
     g_motion = opt.motion;
+    g_hit_stop = opt.hit_stop;
     use_theme(sector_theme(g.sector()));
     const View v = make_view(wpx, hpx, g.world_w(), g.world_h());
     // Screen shake moves the playfield (not the HUD); trauma decays inside the game.
@@ -1918,6 +1942,24 @@ void draw_game(cairo_t *cr, int wpx, int hpx, const Game &g, const DrawOptions &
     }
     L.set_tilt(wpx * 0.5, hpx * 0.55, 0.5 * tilt, hpx * 1.6);
     boss_arrival(L, vw, g, opt.time);
+    if (g.well_active() && g.phase() != Phase::Tunnel) {
+        const Vec2 wp = g.well_pos();
+        wrapped(vw, wp.x, wp.y, kWellDraw * 1.4, [&](double x, double y) {
+            for (int ring = 0; ring < 3; ++ring) {
+                const double rad = kWellDraw * (0.38 + 0.28 * ring);
+                const int n = 18 + ring * 4;
+                for (int i = 0; i < n; ++i) {
+                    const double a0 = opt.time * (0.35 + 0.12 * ring) + 2 * kPi * i / n;
+                    const double a1 = a0 + 2 * kPi / n * 0.55;
+                    L.add(vw.X(x + std::cos(a0) * rad), vw.Y(y + std::sin(a0) * rad), vw.X(x + std::cos(a1) * rad),
+                          vw.Y(y + std::sin(a1) * rad), ring == 0 ? kWhite : kCyan, 0.18 + 0.08 * ring);
+                }
+            }
+            const double arm = 10.0;
+            L.add(vw.X(x - arm), vw.Y(y), vw.X(x + arm), vw.Y(y), kWhite, 0.35);
+            L.add(vw.X(x), vw.Y(y - arm), vw.X(x), vw.Y(y + arm), kWhite, 0.35);
+        });
+    }
     uint32_t id = 0;
     for (const auto &e : g.enemies()) {
         fx.obj(L, id++);
@@ -1948,6 +1990,17 @@ void draw_game(cairo_t *cr, int wpx, int hpx, const Game &g, const DrawOptions &
                 text_center(L, vw, "1UP", x, y - e.radius * 1.5 - 16, 11, kYellow, blink_a(opt.time, 0.5, 0.35, 0.5));
             }
         });
+    }
+    for (size_t i = 0; i < g.enemies().size(); ++i) {
+        const Enemy &a = g.enemies()[i];
+        if (!a.alive || a.kind != Kind::Tether || a.pair == 0) continue;
+        for (size_t j = i + 1; j < g.enemies().size(); ++j) {
+            const Enemy &b = g.enemies()[j];
+            if (!b.alive || b.kind != Kind::Tether || b.pair != a.pair) continue;
+            const Vec2 d = torus_delta(a.pos, b.pos, g.world_w(), g.world_h());
+            L.add(vw.X(a.pos.x), vw.Y(a.pos.y), vw.X(a.pos.x + d.x), vw.Y(a.pos.y + d.y), kCyan, 0.85);
+            L.add(vw.X(a.pos.x), vw.Y(a.pos.y), vw.X(a.pos.x + d.x), vw.Y(a.pos.y + d.y), kWhite, 0.45);
+        }
     }
     fx.steady(L);
     twin_image(L, vw, g, opt.time);
@@ -2654,12 +2707,36 @@ void overlay_text(cairo_t *cr, int wpx, int hpx, const App &app, const DrawOptio
     case Screen::GameOver: {
         const double a = std::min(1.0, app.screen_time() * 2.0);
         const char *head = g && g->won() ? "COURSE CLEAR" : (g && g->time_up() ? "TIME UP" : "GAME OVER");
-        text_center(L, v, head, v.w * 0.5, 300, 64, g && g->won() ? kGreen : kRed, a);
+        const double cx = v.w * 0.5;
+        const double x0 = cx - 310, x1 = cx + 310, y0 = 168, y1 = 668;
+        cairo_save(cr);
+        cairo_set_source_rgba(cr, 0, 0, 0, 0.96 * a);
+        cairo_rectangle(cr, v.X(x0), v.Y(y0), (x1 - x0) * v.scale, (y1 - y0) * v.scale);
+        cairo_fill(cr);
+        cairo_restore(cr);
+        brackets(L, v, x0, y0, x1, y1, kCyan, 0.7 * a);
+        text_center(L, v, head, cx, 214, 48, g && g->won() ? kGreen : kRed, a);
         if (g) {
-            text_center(L, v, "FINAL SCORE " + score_text(g->score()), v.w * 0.5, 410, 22, kYellow, a);
-            const int acc = g->shots() > 0 ? int(100.0 * double(g->hits()) / double(g->shots()) + 0.5) : 0;
-            text_center(L, v, "WAVE " + score_text(g->wave()) + "    HIT RATE " + score_text(std::min(acc, 100)) + "%", v.w * 0.5, 450,
-                        16, kCyan, a);
+            text_center(L, v, "FINAL SCORE " + score_text(g->score()), cx, 268, 22, kYellow, a);
+            const int acc = accuracy_percent(g->shots(), g->hits());
+            const int sec = std::max(0, int(g->play_time() + 0.5));
+            char clock[16];
+            std::snprintf(clock, sizeof clock, "%d:%02d", sec / 60, sec % 60);
+            const char *medal = acc >= 75 ? "ACE" : acc >= 60 ? "SHARPSHOOTER" : acc >= 45 ? "MARKSMAN" : "NONE";
+            const std::string rows[] = {
+                "ACCURACY     " + score_text(acc) + "%",
+                "GRAZES       " + score_text(g->graze_total()),
+                "BEST CHAIN   X" + score_text(g->best_chain()),
+                "SECTOR       " + score_text(g->sector()) + "  " + sector_name(g->sector()),
+                "TIME         " + std::string(clock),
+                "WAVE         " + score_text(g->wave()) + "   CLEARED " + score_text(g->waves_cleared()),
+                "MOTHERSHIPS  " + score_text(g->bosses_down()),
+                std::string("HIT MEDAL    ") + medal,
+            };
+            for (int i = 0; i < 8; ++i) {
+                text_center(L, v, rows[i], cx, 318 + i * 36, 16, i == 7 ? kOrange : kCyan, a);
+            }
+            text_center(L, v, "FIRE TO CONTINUE", cx, 632, 12, kWhite, blink_a(opt.time, 0.8, 0.5, 0.4, a));
         }
         break;
     }
@@ -2774,6 +2851,7 @@ void draw_app(cairo_t *cr, int wpx, int hpx, const App &app, const DrawOptions &
     opt.threat = app.threat_hud();
     g_beam = opt.beam;
     g_motion = opt.motion;
+    g_hit_stop = opt.hit_stop;
     static const bool crt_halo = std::getenv("LUNDUKE_SPACE_CRT_HALO") != nullptr;  // for A/B checks
     g_wide_halo = app.display() == DisplayMode::Vector || crt_halo;
     use_theme(0);
@@ -2804,8 +2882,17 @@ void draw_app(cairo_t *cr, int wpx, int hpx, const App &app, const DrawOptions &
             break;
         }
         if (app.game()) {
-            if (opt.lerp < 1.0 && app.game_advanced()) draw_game(cr, wpx, hpx, lerp_frame(*app.game(), opt.lerp), opt, true);
-            else draw_game(cr, wpx, hpx, *app.game(), opt, true);
+            DrawOptions gopt = opt;
+            const Game *shown = app.view_game() ? app.view_game() : app.game();
+            if (app.hit_stop()) {
+                gopt.hit_stop = true;
+                gopt.lerp = 1.0;
+                draw_game(cr, wpx, hpx, *shown, gopt, true);
+            } else if (opt.lerp < 1.0 && app.game_advanced()) {
+                draw_game(cr, wpx, hpx, lerp_frame(*app.game(), opt.lerp), gopt, true);
+            } else {
+                draw_game(cr, wpx, hpx, *app.game(), gopt, true);
+            }
         }
         if (app.screen() == Screen::Pause) dim(cr, wpx, hpx, 0.62);
         if (app.screen() == Screen::GameOver) dim(cr, wpx, hpx, std::min(0.5, app.screen_time() * 0.4));

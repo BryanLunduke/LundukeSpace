@@ -65,7 +65,7 @@ TEST(text_layout)
 TEST(models_are_valid_line_art)
 {
     const Kind kinds[] = {Kind::Cube, Kind::Frame, Kind::Spiker, Kind::Shard, Kind::Hex,
-                          Kind::Dart, Kind::Gyro,  Kind::Prism,  Kind::Crate};
+                          Kind::Dart, Kind::Gyro,  Kind::Prism,  Kind::Crate, Kind::Tether};
     for (Kind k : kinds) {
         const Model &m = enemy_model(k);
         CHECK(m.edges.size() >= 4);
@@ -92,6 +92,7 @@ TEST(model_colours_match_the_look)
     CHECK((colours(enemy_model(Kind::Frame)) == std::set<int>{kYellow, kRed}));
     CHECK((colours(enemy_model(Kind::Prism)) == std::set<int>{kGreen, kRed}));
     CHECK((colours(enemy_model(Kind::Crate)) == std::set<int>{kRed, kWhite}));
+    CHECK((colours(enemy_model(Kind::Tether)) == std::set<int>{kCyan, kWhite}));
     CHECK(colours(ship_model(ShipModel::Kestrel)) == std::set<int>{kGreen});
     CHECK(colours(ship_model(ShipModel::LifeIcon)) == std::set<int>{kGreen});
 }
