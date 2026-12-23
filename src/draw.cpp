@@ -1870,10 +1870,11 @@ void boss_arrival(Lines &L, const View &v, const Game &g, double t)
     if (k <= 0.0) return;
     const Vec2 at = g.boss_arrival();
     const double ease = 1.0 - (1.0 - k) * (1.0 - k);
-    // Fly in from the side of the screen that keeps the signature band clear:
-    // high arrivals drop in from above, low arrivals rise in from below.
-    const double from = at.y < g.world_h() * 0.5 ? -520.0 : 520.0;
-    const double y = at.y + (1.0 - ease) * from;
+    // Drop in from above so a low arrival never rises through the sector panel.
+    // A low arrival starts below the signature band, which sits at the top.
+    const bool low_arrival = at.y >= g.world_h() * 0.5;
+    const double drop = low_arrival ? std::min(520.0, std::max(0.0, at.y - 230.0)) : 520.0;
+    const double y = at.y - (1.0 - ease) * drop;
     const double s = 0.45 + 0.55 * ease;
     const int pods = boss_pods(g.sector());
     const double rz = t * 0.35;
@@ -1884,7 +1885,13 @@ void boss_arrival(Lines &L, const View &v, const Game &g, double t)
         model(L, v, enemy_model(Kind::Pod), 0, 0, pa, kPodRadius * s, at.x + std::cos(pa) * kPodOrbit * s, y + std::sin(pa) * kPodOrbit * s, a);
     }
     // Where it will be: a closing dashed ring on the arrival point.
-    dashed_ring(L, v, at.x, at.y, kPodOrbit + 40 + 120 * (1.0 - k), 24, t * 1.2, 0.4, kOrange, 0.25 + 0.5 * k);
+    // A low arrival keeps the ring above the sector panel while it closes.
+    double ring = kPodOrbit + 40 + 120 * (1.0 - k);
+    if (low_arrival) {
+        const double panel_top = g.world_h() - 78.0;
+        ring = std::min(ring, std::max(kPodOrbit + 40.0, panel_top - at.y - 8.0));
+    }
+    dashed_ring(L, v, at.x, at.y, ring, 24, t * 1.2, 0.4, kOrange, 0.25 + 0.5 * k);
 }
 
 }  // namespace
@@ -2171,7 +2178,7 @@ struct GalleryItem {
 const GalleryItem kGallery[] = {
     {Kind::Cube, 3, "CUBE", "20-100"},  {Kind::Frame, 3, "FRAME", "30-140"}, {Kind::Spiker, 2, "SPIKER", "60 + 120"},
     {Kind::Hex, 2, "HEX", "100 + 150"}, {Kind::Gyro, 2, "GYRO", "200"},      {Kind::Prism, 2, "PRISM", "250"},
-    {Kind::Crate, 1, "CRATE", "500"},
+    {Kind::Tether, 1, "TETHERED TWINS", "180"}, {Kind::Crate, 1, "CRATE", "500"},
 };
 
 void gallery(Lines &L, const View &v, double x, double y, double t, int spot = -1)
@@ -2180,7 +2187,7 @@ void gallery(Lines &L, const View &v, double x, double y, double t, int spot = -
     int i = 0;
     for (const auto &it : kGallery) {
         const double dimmer = spot < 0 || spot == i ? 1.0 : 0.55;
-        const double r = it.kind == Kind::Crate ? 14 : 22;
+        const double r = it.kind == Kind::Crate ? 14 : (it.kind == Kind::Tether ? 18 : 22);
         const bool solid = it.kind == Kind::Cube || it.kind == Kind::Crate || it.kind == Kind::Prism;
         const double rx = solid ? t * 0.7 + i : std::sin(t * 0.7 + i) * 0.5;
         const double ry = solid ? t * 0.9 + i * 0.5 : std::sin(t * 0.9 + i) * 0.5;
@@ -2544,7 +2551,7 @@ void title(cairo_t *cr, int wpx, int hpx, const App &app, const DrawOptions &opt
         menu_row(L, v, app.label(items[i]), v.w * 0.5, y, 24, int(i) == app.menu_index(), opt.time);
         y += 48;
     }
-    gallery(L, v, std::max(60.0, v.w * 0.5 - 520), 380, opt.time, int(opt.time / 1.6) % 7);
+    gallery(L, v, std::max(60.0, v.w * 0.5 - 520), 348, opt.time, int(opt.time / 1.6) % int(sizeof kGallery / sizeof kGallery[0]));
     if (app.menu_index() == 0) {
         text_center(L, v, "< " + std::string(mode_name(app.mode())) + " >", v.w * 0.5, 410 + 48 * items.size() + 6, 13, kOrange, 0.85);
         text_center(L, v, mode_blurb(app.mode()), v.w * 0.5, 410 + 48 * items.size() + 30, 11, kCyan, 0.7);
@@ -2738,7 +2745,7 @@ void overlay_text(cairo_t *cr, int wpx, int hpx, const App &app, const DrawOptio
             const char *medal = acc >= 75 ? "ACE" : acc >= 60 ? "SHARPSHOOTER" : acc >= 45 ? "MARKSMAN" : "NONE";
             const std::string rows[] = {
                 "ACCURACY     " + score_text(acc) + "%",
-                "GRAZES       " + score_text(g->graze_total()),
+                "GRAZES       " + score_text(g->graze_count()),
                 "BEST CHAIN   X" + score_text(g->best_chain()),
                 "SECTOR       " + score_text(g->sector()) + "  " + sector_name(g->sector()),
                 "TIME         " + std::string(clock),

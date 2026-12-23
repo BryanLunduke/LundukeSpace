@@ -45,10 +45,29 @@ TEST(debrief_stats_are_tracked_for_the_card)
     Game g(1440, 900, 4);
     CHECK(g.best_chain() == 0);
     CHECK(g.graze_total() == 0);
+    CHECK(g.graze_count() == 0);
     CHECK(g.play_time() >= 0.0);
     g.add_score(1200);
     CHECK(accuracy_percent(10, 6) == 60);
     CHECK(accuracy_percent(0, 0) == 0);
+}
+
+TEST(debrief_graze_count_is_grazes_not_points)
+{
+    Game g(1440, 900, 21);
+    g.set_phase(Phase::Playing);
+    g.clear_enemies();
+    g.set_invulnerable(0);
+    const Vec2 c = g.ship().pos;
+    const double touch = kShipRadius * 0.85 + kind_radius(Kind::Cube, 1) * 0.85;
+    g.add_enemy(g.make_enemy(Kind::Cube, 1, {c.x + touch + kGrazeBand * 0.5, c.y}, {0, 0}));
+    g.step(Input{});
+    CHECK(g.graze_count() == 1);
+    CHECK(g.graze_total() == kGrazePoints);
+    for (int i = 0; i < 130; ++i) g.step(Input{});  // rearm, then graze the same cube again
+    g.step(Input{});
+    CHECK(g.graze_count() == 2);
+    CHECK(g.graze_total() == kGrazePoints + kGrazePoints / 2);
 }
 
 TEST(game_over_still_reaches_initials)
@@ -256,6 +275,84 @@ TEST(early_bosses_keep_a_single_signature)
     CHECK(boss_trait_b(6) == BossTrait::Plain);
     CHECK(boss_trait(2) == BossTrait::Reverse);
     CHECK(boss_name(1) == "CARRIER ARGUS");
+}
+
+TEST(low_boss_arrival_clears_the_sector_panel)
+{
+    int low = 0, high = 0;
+    for (uint64_t seed = 1; seed <= 24; ++seed) {
+        Game g(1440, 900, seed);
+        g.start_wave(20);
+        const Vec2 at = g.boss_arrival();
+        if (at.y < g.world_h() * 0.5) {
+            ++high;
+            CHECK(at.y > 180.0);
+        } else {
+            ++low;
+            // Rim and closing ring stay above the sector strip.
+            CHECK(at.y + kPodOrbit + 40.0 < g.world_h() - 78.0);
+            CHECK(at.y - kPodOrbit > 470.0);  // clear of the warning banner
+        }
+    }
+    CHECK(low > 0);
+    CHECK(high > 0);
+}
+
+TEST(surviving_tether_twin_feels_the_gravity_well)
+{
+    Game g = playing_wave(13, 9);
+    CHECK(g.well_active());
+    g.clear_enemies();
+    g.add_enemy(g.make_enemy(Kind::Cube, 3, {80, 80}, {0, 0}));  // keep the wave open
+    const Vec2 well = g.well_pos();
+    Enemy a = g.make_enemy(Kind::Tether, 1, well + Vec2{160, 0}, {0, 0});
+    Enemy b = g.make_enemy(Kind::Tether, 1, well + Vec2{160, 40}, {0, 0});
+    a.pair = b.pair = 7;
+    a.orbit = 0.0;
+    b.orbit = 3.14159265358979323846;
+    g.add_enemy(a);
+    g.add_enemy(b);
+    size_t ia = g.enemies().size(), ib = g.enemies().size();
+    for (size_t i = 0; i < g.enemies().size(); ++i) {
+        if (!g.enemies()[i].alive || g.enemies()[i].kind != Kind::Tether) continue;
+        if (ia == g.enemies().size()) ia = i;
+        else ib = i;
+    }
+    CHECK(ia < g.enemies().size() && ib < g.enemies().size());
+    CHECK(ia != ib);
+    g.destroy_enemy(ia);
+    CHECK(count_kind(g, Kind::Tether) == 1);
+    size_t live = g.enemies().size();
+    for (size_t i = 0; i < g.enemies().size(); ++i) {
+        if (g.enemies()[i].alive && g.enemies()[i].kind == Kind::Tether) live = i;
+    }
+    CHECK(live < g.enemies().size());
+    CHECK(g.enemies()[live].pair == 0);
+    const Vec2 pos = g.enemies()[live].pos;
+    const Vec2 vel0 = g.enemies()[live].vel;
+    const Vec2 acc = g.well_accel(pos);
+    CHECK(length(acc) > 1.0);
+    g.step(Input{});
+    CHECK(g.enemies()[live].alive);
+    const Vec2 dv = g.enemies()[live].vel - vel0;
+    CHECK(dot(dv, acc) > 0.0);  // the free twin picked up pull toward the well
+}
+
+TEST(joined_tether_pair_still_orbits_after_a_step)
+{
+    Game g = playing_wave(12, 13);
+    CHECK(count_kind(g, Kind::Tether) == 2);
+    g.step(Input{});
+    size_t a = g.enemies().size(), b = g.enemies().size();
+    for (size_t i = 0; i < g.enemies().size(); ++i) {
+        if (!g.enemies()[i].alive || g.enemies()[i].kind != Kind::Tether) continue;
+        if (a == g.enemies().size()) a = i;
+        else b = i;
+    }
+    CHECK(a < g.enemies().size() && b < g.enemies().size());
+    CHECK(g.enemies()[a].pair != 0 && g.enemies()[a].pair == g.enemies()[b].pair);
+    const double span = torus_distance(g.enemies()[a].pos, g.enemies()[b].pos, g.world_w(), g.world_h());
+    CHECK(std::fabs(span - 2.0 * kTetherSpan) < 1.0);
 }
 
 TEST_MAIN()
