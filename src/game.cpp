@@ -683,9 +683,20 @@ Vec2 Game::well_accel(Vec2 p) const
     const Vec2 d = torus_delta(p, well_pos_, w_, h_);
     const double r2 = dot(d, d);
     const double r = std::sqrt(r2);
-    if (r < 1e-6) return {};
-    const double a = std::min(kWellMaxAccel, kWellMass / (r2 + kWellSoft * kWellSoft));
-    return d * (a / r);
+    // The centre is not a parking spot: a deterministic outward nudge if anything
+    // sits on the singularity itself.
+    if (r < 1.0) return {kWellPush, 0.0};
+    const Vec2 toward = d * (1.0 / r);
+    double pull = std::min(kWellMaxAccel, kWellMass / (r2 + kWellSoft * kWellSoft));
+    if (r < kWellCore) {
+        // Fade the inward pull and add a small push-out, so an idle ship (and
+        // drifting enemies) slide off the centre instead of settling there.
+        pull *= r / kWellCore;
+        const double push = kWellPush * (1.0 - r / kWellCore);
+        const double net = std::clamp(pull - push, -kWellMaxAccel, kWellMaxAccel);
+        return toward * net;
+    }
+    return toward * pull;
 }
 
 // Arrive in the upper or lower band, well inside the screen, away from the ship,

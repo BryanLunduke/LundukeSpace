@@ -1242,17 +1242,23 @@ void banner(Lines &L, const View &v, const Game &g, double t, bool tips)
             static const char *kHint[] = {"", "WATCH THE ARROWS: THE RING TURNS BACK", "HURT IT HALFWAY AND IT SPLITS IN TWO",
                                           "ITS MIRROR ACROSS THE EDGE FIRES TOO", "A MARKED POD WILL HUNT YOU",
                                           "IT WARPS TO THE MARKED RING"};
+            // Keep the long signature lines off the arriving mothership: below it
+            // when it comes in high, above it when it comes in low.
+            const bool high_arrival = g.boss_arrival().y < g.world_h() * 0.5;
+            const double sig_y = high_arrival ? 758.0 : 118.0;
+            const double and_y = high_arrival ? 780.0 : 140.0;
             if (tr != BossTrait::Plain) {
-                text_center(L, v, std::string("SIGNATURE: ") + boss_trait_name(tr) + "  -  " + kHint[int(tr)], cx, 486, 11, kYellow,
+                text_center(L, v, std::string("SIGNATURE: ") + boss_trait_name(tr) + "  -  " + kHint[int(tr)], cx, sig_y, 11, kYellow,
                             0.8 * a);
             }
             if (trb != BossTrait::Plain) {
-                text_center(L, v, std::string("AND: ") + boss_trait_name(trb) + "  -  " + kHint[int(trb)], cx, 508, 11, kOrange,
+                text_center(L, v, std::string("AND: ") + boss_trait_name(trb) + "  -  " + kHint[int(trb)], cx, and_y, 11, kOrange,
                             0.8 * a);
             }
         } else {
             preview_row(L, v, g.wave(), cx, 392, t, a);
-            if (wave_plan(g.wave()).well) text_center(L, v, "GRAVITY WELL  -  SHOTS AND SHIPS CURVE", cx, 456, 12, kCyan, 0.85 * a);
+            // Above the incoming row, clear of the ship and its centre ring.
+            if (wave_plan(g.wave()).well) text_center(L, v, "GRAVITY WELL  -  SHOTS AND SHIPS CURVE", cx, 518, 12, kCyan, 0.85 * a);
         }
         new_enemy_callouts(L, v, g, t, a);
         if (sector_start(g.wave())) sector_card(L, v, g.sector(), pt, a);
@@ -1864,7 +1870,10 @@ void boss_arrival(Lines &L, const View &v, const Game &g, double t)
     if (k <= 0.0) return;
     const Vec2 at = g.boss_arrival();
     const double ease = 1.0 - (1.0 - k) * (1.0 - k);
-    const double y = at.y - (1.0 - ease) * 520.0;
+    // Fly in from the side of the screen that keeps the signature band clear:
+    // high arrivals drop in from above, low arrivals rise in from below.
+    const double from = at.y < g.world_h() * 0.5 ? -520.0 : 520.0;
+    const double y = at.y + (1.0 - ease) * from;
     const double s = 0.45 + 0.55 * ease;
     const int pods = boss_pods(g.sector());
     const double rz = t * 0.35;

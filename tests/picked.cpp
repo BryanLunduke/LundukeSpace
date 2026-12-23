@@ -90,9 +90,25 @@ TEST(gravity_well_only_on_some_late_waves)
     Game g = playing_wave(13);
     CHECK(g.well_active());
     CHECK(torus_distance(g.well_pos(), g.ship().pos, g.world_w(), g.world_h()) > 200);
-    const Vec2 a = g.well_accel(g.well_pos() + Vec2{40, 0});
+    const Vec2 a = g.well_accel(g.well_pos() + Vec2{160, 0});
     CHECK(length(a) <= kWellMaxAccel + 1e-6);
     CHECK(a.x < 0);  // pull back toward the well
+    const Vec2 core = g.well_accel(g.well_pos());
+    CHECK(length(core) > 1.0);  // the centre itself pushes out
+    CHECK(length(core) <= kWellMaxAccel + 1e-6);
+}
+
+TEST(idle_ship_does_not_park_at_the_well_centre)
+{
+    Game g = playing_wave(13, 21);
+    g.clear_enemies();
+    g.add_enemy(g.make_enemy(Kind::Cube, 3, {80, 80}, {0, 0}));
+    g.ship_mut().pos = g.well_pos();
+    g.ship_mut().vel = {0, 0};
+    for (int i = 0; i < 180; ++i) g.step(Input{});
+    const double dist = torus_distance(g.ship().pos, g.well_pos(), g.world_w(), g.world_h());
+    CHECK(dist > 40.0);  // pushed off the centre instead of settling there
+    CHECK(length(g.well_accel(g.well_pos() + Vec2{160, 0})) <= kWellMaxAccel + 1e-6);
 }
 
 TEST(gravity_well_bends_a_shot_and_stays_escapable)

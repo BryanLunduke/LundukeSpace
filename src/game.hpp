@@ -370,6 +370,8 @@ inline constexpr int kHitHoldSteps = 2;         // draw-only hold after a large 
 inline constexpr double kWellMass = 1.53e6;     // gravity-well GM, world units
 inline constexpr double kWellSoft = 90.0;       // softening so the centre never spikes
 inline constexpr double kWellMaxAccel = 90.0;   // well below ship thrust (430), so a well is escapable
+inline constexpr double kWellCore = 120.0;      // inside this radius the pull fades and a small push-out starts
+inline constexpr double kWellPush = 55.0;       // outward accel at the centre, so an idle ship cannot park there
 inline constexpr double kWellDraw = 118.0;      // drawn radius of the wireframe well
 inline constexpr double kTetherSpan = 52.0;     // half-length of the glowing tether
 inline constexpr double kTetherSpin0 = 1.15;    // starting orbit rate, rad/s
@@ -681,7 +683,6 @@ private:
     void spawn_tether_pair();
     void place_well();
     void update_tethers();
-    void apply_well_to_field();
     void spin_tether_partner(int pair, size_t hit_index);
     void free_tether_partner(int pair);
     Vec2 pick_boss_spot_rng();
