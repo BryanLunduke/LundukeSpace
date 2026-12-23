@@ -707,7 +707,9 @@ Vec2 Game::pick_boss_spot_rng()
     Vec2 at{w_ * 0.5, h_ * 0.25};
     double best = -1;
     for (int tries = 0; tries < 48; ++tries) {
-        const Vec2 p{rng_.range(w_ * 0.22, w_ * 0.78), rng_.unit() < 0.5 ? h_ * 0.26 : h_ * 0.74};
+        // Low arrivals sit high enough that the mothership and its ring clear the
+        // sector panel; 0.74 put the rim on the strip.
+        const Vec2 p{rng_.range(w_ * 0.22, w_ * 0.78), rng_.unit() < 0.5 ? h_ * 0.26 : h_ * 0.71};
         const double d = torus_distance(p, c, w_, h_);
         if (d > best) {
             best = d;
@@ -1611,7 +1613,10 @@ void Game::update_enemies()
         default:
             break;
         }
-        if (well_on_ && e.kind != Kind::Crate && e.kind != Kind::Tether && (e.kind != Kind::Pod || e.detached || !core())) {
+        // A joined pair is pulled as one body in update_tethers(). A twin whose
+        // partner is gone flies free and feels the well like any other enemy.
+        const bool tether_held = e.kind == Kind::Tether && e.pair != 0;
+        if (well_on_ && e.kind != Kind::Crate && !tether_held && (e.kind != Kind::Pod || e.detached || !core())) {
             e.vel = e.vel + well_accel(e.pos) * dt_;
         }
         if (e.kind == Kind::Crate) {
@@ -1761,6 +1766,7 @@ void Game::update_bullets()
                 if (gap > kShotGrazeClear && gap < kShotGrazeClear + kGrazeBand) {
                     b.grazed = true;
                     graze_total_ += kGrazePoints;
+                    ++graze_count_;
                     add_score(kGrazePoints);
                     popup(ship_.pos + Vec2{0, -28}, PopupKind::Graze, kGrazePoints);
                     events_.push_back(Event::Graze);
@@ -1794,6 +1800,7 @@ void Game::graze()
             const long pay = long(kGrazePoints) >> e.grazes;
             ++e.grazes;
             graze_total_ += pay;
+            ++graze_count_;
             add_score(pay);
             popup(ship_.pos + Vec2{0, -28}, PopupKind::Graze, pay);
             events_.push_back(Event::Graze);

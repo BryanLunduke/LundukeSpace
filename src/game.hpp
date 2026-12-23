@@ -560,6 +560,7 @@ public:
     int tip() const { return tip_; }         // 0 none, 1 crate, 2 gold crate
     double tip_time() const { return tip_t_; }
     long graze_total() const { return graze_total_; }
+    long graze_count() const { return graze_count_; }
     const std::vector<Event> &events() const { return events_; }
     EventSource event_source(size_t i) const;
     int enemies_left() const;  // enemies that must die to clear the wave
@@ -651,6 +652,7 @@ private:
     double tip_t_ = 0.0;
     bool seen_crate_ = false, seen_life_crate_ = false;
     long graze_total_ = 0;
+    long graze_count_ = 0;
     double lean_ = 0.0;
     bool tunnel_skipped_ = false;
     std::vector<Gate> gates_;
