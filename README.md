@@ -90,7 +90,7 @@ Scoring extras, all built on the same verbs (turn, thrust, fire, shield):
 | Display (Vector / CRT Color TV / CRT B&W TV) | C (in menus) | Y (in menus), or OPTIONS |
 | Shake and flicker on/off | F (in menus) | OPTIONS |
 | Beam look (XY / flat) | | OPTIONS |
-| Music and effects volume | | OPTIONS |
+| Music and effects volume | | OPTIONS (music starts off; effects start at 8) |
 | Fullscreen (remembered) | F11 | OPTIONS |
 | Menus with a mouse | Wheel to choose, left button to select, right button for back | |
 | Threat HUD (incoming-shot chevrons, aim brackets) on/off | | OPTIONS (on by default) |
@@ -123,11 +123,14 @@ marked ring well clear of the ship. CARRIER ARGUS, the first, fights plain
 with three pods.
 
 Sound is fully synthesized (nothing is loaded) and starts **on** for new
-settings files (a saved SOUND choice is kept). The effects are low, deep and
-short: booms and thumps built from sine and triangle bodies with pitch drops
-and low-passed noise, with almost nothing above 4 kHz. Menus play a soft low
-tick when the highlight moves, a deeper knock on select, and a rising low
-tone on back. Effects are panned left/right by where they
+settings files (a saved SOUND choice is kept). Effects start at volume 8.
+The chip music starts **off** (volume 0); raise MUSIC on OPTIONS to turn
+the score on. A saved music or effects volume is kept, including a music
+volume from an earlier version that started at 6. The effects are low,
+deep and short: booms and thumps built from sine and triangle bodies with
+pitch drops and low-passed noise, with almost nothing above 4 kHz. Menus
+play a soft low tick when the highlight moves, a deeper knock on select,
+and a rising low tone on back. Effects are panned left/right by where they
 happen on screen and pitch-shift (Doppler) with how fast the source moves
 toward or away from the ship. Thrusting plays an engine drone and holding the
 shield a hum that flares when it is hit. The music is a four-channel chip

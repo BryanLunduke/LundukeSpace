@@ -91,6 +91,7 @@ public:
     const std::vector<TitleItem> &option_items() const { return options_; }
     int option_index() const { return option_; }
     // Music and effects volume, 0..10 each. Both play only with SOUND on.
+    // New settings start with music at 0 (off) and effects at 8.
     int music_volume() const { return music_vol_; }
     int sfx_volume() const { return sfx_vol_; }
     void set_music_volume(int v);
@@ -190,7 +191,7 @@ private:
     int menu_ = 0;
     std::vector<TitleItem> options_;
     int option_ = 0;
-    int music_vol_ = 6, sfx_vol_ = 8;
+    int music_vol_ = 0, sfx_vol_ = 8;  // music off for new prefs; a saved volume is kept
     void adjust_option(TitleItem it, int dir);
     int pause_menu_ = 0;
     bool sound_ = true;  // on for new prefs files; a saved choice is kept
